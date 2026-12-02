@@ -118,7 +118,7 @@ func (j *diagnosticJob) snapshot() map[string]any {
 	m["completed_slots"] = count
 	m["outcomes"] = outcomes
 	if j.kind == "quick" || j.kind == "repair" {
-		m["facts"] = j.facts
+		m["facts"] = reportFacts(j.facts)
 		if j.facts["followup"] != "dns_series" {
 			m["total_slots"] = 1
 		}
@@ -437,7 +437,7 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			a.Report["windows_version"] = j.windowsVersion
 		}
 		a.Report["step"] = j.step
-		a.Report["facts"] = j.facts
+		a.Report["facts"] = reportFacts(j.facts)
 		a.Report["outcomes"] = j.snapshot()["outcomes"]
 		if !j.series.Finished.IsZero() {
 			a.Report["finished_at"] = j.series.Finished.UTC()

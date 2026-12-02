@@ -501,3 +501,10 @@ func TestDiagnosticSimultaneousStartsShareOneJob(t *testing.T) {
 		t.Fatal(other)
 	}
 }
+func TestDiagnosticReportDropsUnexpectedFactValues(t *testing.T) {
+	facts := map[string]string{"port_owner": "msi_child_observed", "unexpected": "arbitrary", "child_pid": "sensitive-argument", "msi_restart": "scheme://example.test/private", "virtual_udp": "nodata", "dynamic_count": "123", "child_created_utc": "2026-12-01T10:00:00Z"}
+	got := reportFacts(facts)
+	if len(got) != 4 || got["port_owner"] != "msi_child_observed" || got["virtual_udp"] != "nodata" || got["dynamic_count"] != "123" || got["child_created_utc"] == "" {
+		t.Fatal(got)
+	}
+}
