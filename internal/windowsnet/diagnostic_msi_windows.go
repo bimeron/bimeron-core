@@ -42,12 +42,12 @@ func (m *msiTarget) current(ctx context.Context) bool {
 }
 func (m *msiTarget) stop() error  { _, err := m.service.Control(svc.Stop); return err }
 func (m *msiTarget) start() error { return m.service.Start() }
-func (m *msiTarget) wait(ctx context.Context, want svc.State) bool {
+func waitMSIState(ctx context.Context, want svc.State, query func() (svc.Status, error)) bool {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
-	for {
-		st, err := m.service.Query()
-		if err != nil {
+	for ctx.Err() == nil {
+		st, err := query()
+		if err != nil || ctx.Err() != nil {
 			return false
 		}
 		if st.State == want {
@@ -59,9 +59,14 @@ func (m *msiTarget) wait(ctx context.Context, want svc.State) bool {
 		case <-ticker.C:
 		}
 	}
+	return false
 }
-func (m *msiTarget) stopped(ctx context.Context) bool { return m.wait(ctx, svc.Stopped) }
-func (m *msiTarget) running(ctx context.Context) bool { return m.wait(ctx, svc.Running) }
+func (m *msiTarget) stopped(ctx context.Context) bool {
+	return waitMSIState(ctx, svc.Stopped, m.service.Query)
+}
+func (m *msiTarget) running(ctx context.Context) bool {
+	return waitMSIState(ctx, svc.Running, m.service.Query)
+}
 
 // RestartDiagnosticMSI accepts only service-owned observations and callbacks.
 // An installation can enter the qualified set only after its board controls

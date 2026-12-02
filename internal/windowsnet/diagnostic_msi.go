@@ -28,7 +28,7 @@ func restartQualifiedMSI(ctx context.Context, target msiRestartTarget, checkpoin
 	if checkpoint() != nil {
 		return "skipped_checkpoint_failed"
 	}
-	if ctx.Err() != nil || !target.current(ctx) || !target.qualified(ctx) {
+	if ctx.Err() != nil || !target.current(ctx) || !target.qualified(ctx) || ctx.Err() != nil {
 		return "skipped_preconditions_changed"
 	}
 	if err := target.stop(); err != nil {

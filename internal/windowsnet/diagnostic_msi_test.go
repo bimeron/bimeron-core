@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 type recipeTarget struct {
@@ -76,5 +77,74 @@ func TestMSIIdentityRequiresBothProcessLifetimes(t *testing.T) {
 		if sameMSIProcesses(before, after) {
 			t.Fatal(key)
 		}
+	}
+}
+
+type cancellingMSITarget struct {
+	recipeTarget
+	cancel   context.CancelFunc
+	when     string
+	checks   int
+	deadline time.Time
+	t        *testing.T
+}
+
+func (r *cancellingMSITarget) qualified(context.Context) bool {
+	r.checks++
+	if r.when == "final_check" && r.checks == 2 {
+		r.cancel()
+	}
+	return true
+}
+
+func (r *cancellingMSITarget) stop() error {
+	err := r.recipeTarget.stop()
+	if r.when == "accepted_stop" {
+		r.cancel()
+	}
+	return err
+}
+
+func (r *cancellingMSITarget) stopped(ctx context.Context) bool {
+	if r.when == "await_stopped" {
+		r.cancel()
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok || ctx.Err() != nil || time.Until(deadline) > 30*time.Second || time.Until(deadline) <= 0 {
+		r.t.Fatal("invalid recovery deadline")
+	}
+	r.deadline = deadline
+	return r.isStopped
+}
+
+func (r *cancellingMSITarget) running(ctx context.Context) bool {
+	if r.when == "await_running" {
+		r.cancel()
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok || deadline != r.deadline || ctx.Err() != nil {
+		r.t.Fatal("recovery lost its original deadline")
+	}
+	return r.isRunning
+}
+
+func TestMSICancellationBoundaries(t *testing.T) {
+	for _, when := range []string{"final_check", "accepted_stop", "await_stopped", "await_running"} {
+		t.Run(when, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			target := &cancellingMSITarget{recipeTarget: recipeTarget{currentNow: true, stopAccepted: true, startAccepted: true, isStopped: true, isRunning: true}, when: when, cancel: cancel, t: t}
+			got := restartQualifiedMSI(ctx, target, func() error { return nil })
+			if ctx.Err() == nil {
+				t.Fatal("cancellation was not exercised")
+			}
+			if when == "final_check" {
+				if got != "skipped_preconditions_changed" || target.stops != 0 || target.starts != 0 {
+					t.Fatalf("got %s, calls %d/%d", got, target.stops, target.starts)
+				}
+			} else if got != "service_running" || target.stops != 1 || target.starts != 1 {
+				t.Fatalf("got %s, calls %d/%d", got, target.stops, target.starts)
+			}
+		})
 	}
 }
