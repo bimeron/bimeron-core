@@ -1,0 +1,346 @@
+[
+  {
+    "name": "issued_slot",
+    "request": {
+      "version": 1,
+      "id": "detail-1",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "job_id": "job-1"
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-1",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 4,
+        "phase": "running",
+        "step": "dns_series",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1,
+        "total_slots": 16,
+        "completed_slots": 0,
+        "slot": {
+          "slot_id": "s1",
+          "catalogue_id": "dns-a-01",
+          "record_type": "A",
+          "deadline": "2026-12-03T12:00:05Z"
+        }
+      }
+    }
+  },
+  {
+    "name": "accepted_first",
+    "request": {
+      "version": 1,
+      "id": "detail-2",
+      "command": "diagnostic_sample",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "job_id": "job-1",
+      "slot_id": "s1",
+      "catalogue_id": "dns-a-01",
+      "record_type": "A",
+      "outcome": "address",
+      "elapsed_ms": 23
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-2",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 5,
+        "phase": "running",
+        "step": "dns_series",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1,
+        "total_slots": 16,
+        "completed_slots": 1
+      }
+    }
+  },
+  {
+    "name": "late_sample",
+    "request": {
+      "version": 1,
+      "id": "detail-3",
+      "command": "diagnostic_sample",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "job_id": "job-1",
+      "slot_id": "s1",
+      "catalogue_id": "dns-a-01",
+      "record_type": "A",
+      "outcome": "address",
+      "elapsed_ms": 23
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-3",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "error": "slot_expired"
+    }
+  },
+  {
+    "name": "ping_measured",
+    "request": {
+      "version": 1,
+      "id": "detail-4",
+      "command": "diagnostic_ping",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "attempt": 1
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-4",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "ping": {
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1,
+        "outcome": "measured",
+        "observed_at": "2026-12-03T12:00:00Z",
+        "method": "tcp_connect",
+        "node": "192.0.2.2:443",
+        "elapsed_ms": 18
+      }
+    }
+  },
+  {
+    "name": "ping_timeout",
+    "request": {
+      "version": 1,
+      "id": "detail-5",
+      "command": "diagnostic_ping",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "attempt": 1
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-5",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "ping": {
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1,
+        "outcome": "timeout",
+        "observed_at": "2026-12-03T12:00:00Z",
+        "method": "tcp_connect",
+        "node": "192.0.2.2:443"
+      }
+    }
+  },
+  {
+    "name": "ping_unavailable",
+    "request": {
+      "version": 1,
+      "id": "detail-6",
+      "command": "diagnostic_ping",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "attempt": 1
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-6",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "ping": {
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1,
+        "outcome": "unavailable",
+        "observed_at": "2026-12-03T12:00:00Z"
+      }
+    }
+  },
+  {
+    "name": "report_page_1",
+    "request": {
+      "version": 1,
+      "id": "detail-7",
+      "command": "diagnostic_report",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "job_id": "job-1"
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-7",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "report": {
+        "schema_version": 1,
+        "revision": 6,
+        "job_id": "job-1",
+        "entries": [
+          {
+            "code": "series_started"
+          }
+        ],
+        "next_cursor": "r1-page2"
+      }
+    }
+  },
+  {
+    "name": "report_page_2",
+    "request": {
+      "version": 1,
+      "id": "detail-8",
+      "command": "diagnostic_report",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "job_id": "job-1",
+      "cursor": "r1-page2"
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-8",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "report": {
+        "schema_version": 1,
+        "revision": 6,
+        "job_id": "job-1",
+        "entries": [
+          {
+            "code": "series_partial"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "expired_report_cursor",
+    "request": {
+      "version": 1,
+      "id": "detail-9",
+      "command": "diagnostic_report",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "job_id": "job-1",
+      "cursor": "obsolete"
+    },
+    "response": {
+      "version": 1,
+      "id": "detail-9",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "error": "stale_cursor"
+    }
+  }
+]

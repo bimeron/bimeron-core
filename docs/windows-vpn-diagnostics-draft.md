@@ -1,6 +1,10 @@
-# Windows System VPN diagnostics protocol proposal
+# Windows System VPN diagnostics protocol v1
 
-Draft for Core and Desktop review. Control protocol v1 remains framed as one JSON line per request and response. The existing request limit is 16 KiB. The companion JSON file contains illustrative responses, including repair states for fixture testing.
+The approved baseline uses one JSON line per request and response with a 16 KiB request limit. The frozen base fixtures have SHA-256 `bba75ed32bd083bce312cee20795d8266a7608d1fa5aefbd597af0d0c1cea7c6`. A separate detail fixture covers slots, ping and report pagination.
+
+An issued slot carries an opaque slot ID, a catalogue ID shared by Core and Desktop, the record type and an absolute UTC deadline. Core schedules 16 slots at 20-second intervals, including the slot at 300 seconds. Each gets a five-second response window. A first lookup after the deadline leaves that slot missed. Desktop resolves only locally recognized catalogue entries and reports missing cache evidence or an unavailable entry as missed. The fixture catalogue ID is illustrative.
+
+Ping always carries the measured generation and observation time. A successful measurement includes elapsed milliseconds. Timeout includes the attempted method and node. Unavailable omits the measurement. Report entries retain order across pages. The final page omits next_cursor. A stale cursor requires restarting the read from page one of the current report.
 
 ## Availability and identity
 
