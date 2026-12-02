@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -141,6 +142,12 @@ func TestDiagnosticConfirmedWarningRequiresCurrentSession(t *testing.T) {
 	ev.Time = now
 	ev.DiagnosticSession = "current"
 	s.diagnostics.observe(s, ev)
+	if probes != 0 {
+		t.Fatal("single signal confirmed warning")
+	}
+	now = now.Add(6 * time.Second)
+	ev.Time = now
+	s.diagnostics.observe(s, ev)
 	s.diagnostics.observe(s, ev)
 	if probes != 1 || s.diagnostics.warningSession != "current" {
 		t.Fatal(probes, s.diagnostics.warningSession)
@@ -177,5 +184,77 @@ func BenchmarkDiagnosticSnapshot(b *testing.B) {
 		if err != nil || len(data) > 16384 {
 			b.Fatal("snapshot exceeded budget")
 		}
+	}
+}
+
+func TestDiagnosticCatalogueMatchesDesktopFixture(t *testing.T) {
+	data, err := os.ReadFile("../../docs/windows-vpn-dns-catalogue-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Version int
+		Slots   []struct {
+			Slot       int
+			Candidates []struct{ ID, Name string }
+		}
+	}
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if catalog.Version != 1 || len(catalog.Slots) != seriesSlots {
+		t.Fatal("catalogue version or size")
+	}
+	for i, slot := range catalog.Slots {
+		if slot.Slot != i+1 || len(slot.Candidates) != 2 {
+			t.Fatal(i)
+		}
+		for _, candidate := range slot.Candidates {
+			if got := slotName(i, candidate.ID); got != candidate.Name {
+				t.Fatalf("%s maps to %q", candidate.ID, got)
+			}
+		}
+	}
+}
+
+type diagnosticPingEngine struct {
+	*guardEngine
+	started chan struct{}
+	finish  chan struct{}
+}
+
+func (e *diagnosticPingEngine) DiagnosticTCPProbe(string, int) (string, func(context.Context) error) {
+	return "192.0.2.1:443", func(ctx context.Context) error {
+		close(e.started)
+		select {
+		case <-e.finish:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+func TestDiagnosticPingDropsChangedBinding(t *testing.T) {
+	_, base := guardServer()
+	base.state = core.Connected
+	base.info = &core.SessionInfo{ID: "old", Mode: "vpn", Active: true}
+	e := &diagnosticPingEngine{base, make(chan struct{}), make(chan struct{})}
+	s := NewServer(e)
+	s.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+	zero := 0
+	r := diagnosticFrame{Session: "old", Attempt: &zero}
+	response := Response{Status: e.Status()}
+	done := make(chan Response, 1)
+	go func() { done <- s.diagnostics.ping(s, r, response) }()
+	<-e.started
+	if got := s.diagnostics.ping(s, r, response); got.Error != "busy" {
+		t.Fatal(got)
+	}
+	e.mu.Lock()
+	e.info = &core.SessionInfo{ID: "new", Mode: "vpn", Active: true}
+	e.mu.Unlock()
+	close(e.finish)
+	if got := <-done; got.Error != "stale_binding" || got.Ping != nil {
+		t.Fatal(got)
 	}
 }

@@ -157,7 +157,7 @@ func lastErrorCode(err error) string {
 
 type Engine struct {
 	diagnosticConnect func(context.Context) error
-	diagnosticFacts   func(context.Context) map[string]string
+	diagnosticFacts   func(context.Context, string) map[string]string
 	// lifecycle serializes Start and the cancellation step of Stop, so a
 	// kill switch handover cannot interleave with another session change.
 	lifecycle sync.Mutex

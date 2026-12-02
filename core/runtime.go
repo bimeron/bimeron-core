@@ -328,12 +328,12 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 		policy := c.Policy.Config()
 		allowTLS := p.Type != "wireguard" && policy.Default == routing.Proxy && len(policy.Rules) == 0
 		resolver := vpn.DNSResolver{DoH: doh, TCP: tcp, UDP: udp, Servers: c.DNS, DisableIPv6: c.DisableIPv6}
-		endpoints.facts = func(ctx context.Context) map[string]string {
+		endpoints.facts = func(ctx context.Context, name string) map[string]string {
 			probe, cancel := context.WithCancel(ctx)
 			defer cancel()
 			stop := context.AfterFunc(lifetime, cancel)
 			defer stop()
-			return vpn.ProfileDiagnosticFacts(probe, resolver, allowTLS)
+			return vpn.ProfileDiagnosticFacts(probe, resolver, allowTLS, name)
 		}
 		switch p.Type {
 		case "", "ss", "shadowsocks", "vless", "trojan", "vmess", "anytls", "ssh", "socks5", "http":

@@ -91,6 +91,7 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 				server.DisableServiceDiagnostics()
 			} else {
 				server.SetDiagnosticBindProbe(windowsnet.ProbeTunnelUDPAllocation, windowsnet.InspectDiagnosticPortOwner)
+				server.SetVirtualDNSProbe(windowsnet.ProbeVirtualDNS)
 			}
 		}
 	}

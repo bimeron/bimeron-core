@@ -28,7 +28,7 @@ type SessionInfo struct {
 }
 
 type sessionEndpoints struct {
-	facts                      func(context.Context) map[string]string
+	facts                      func(context.Context, string) map[string]string
 	tcp, udp, tcpName, udpName string
 	ping                       func(context.Context) error
 }
@@ -73,7 +73,7 @@ func (e *Engine) DiagnosticTCPProbe(session string, attempt int) (string, func(c
 	return s.Session.ServerTCP, e.diagnosticConnect
 }
 
-func (e *Engine) DiagnosticProfileProbe(session string, attempt int) func(context.Context) map[string]string {
+func (e *Engine) DiagnosticProfileProbe(session string, attempt int) func(context.Context, string) map[string]string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.status

@@ -14,12 +14,16 @@ import (
 
 // ProbeDNS runs one fixed control question through the active resolver policy.
 // The resolver validates the transaction ID and question for each transport.
-func ProbeDNS(ctx context.Context, r DNSResolver, tcp bool) string {
+func ProbeDNS(ctx context.Context, r DNSResolver, tcp bool, name string) string {
 	var nonce [2]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "error"
 	}
-	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(nonce[:]), RecursionDesired: true}, Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("api.ipify.org."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	qname, err := dnsmessage.NewName(name + ".")
+	if err != nil {
+		return "error"
+	}
+	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(nonce[:]), RecursionDesired: true}, Questions: []dnsmessage.Question{{Name: qname, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
 	wire, err := q.Pack()
 	if err != nil {
 		return "error"
@@ -65,7 +69,7 @@ func probeDiagnosticTLS(ctx context.Context, tcp transport.StreamDialer, host st
 
 // ProfileDiagnosticFacts contains only enumerated observations. Each check
 // receives a separate deadline so one broken path cannot consume the others'.
-func ProfileDiagnosticFacts(ctx context.Context, r DNSResolver, allowTLS bool) map[string]string {
+func ProfileDiagnosticFacts(ctx context.Context, r DNSResolver, allowTLS bool, name string) map[string]string {
 	facts := map[string]string{}
 	probe := func(key string, f func(context.Context) string) {
 		if ctx.Err() != nil {
@@ -76,13 +80,13 @@ func ProfileDiagnosticFacts(ctx context.Context, r DNSResolver, allowTLS bool) m
 		facts[key] = f(deadline)
 	}
 	if r.DoH != nil {
-		probe("doh", func(c context.Context) string { return ProbeDNS(c, r, true) })
+		probe("doh", func(c context.Context) string { return ProbeDNS(c, r, true, name) })
 	} else {
 		if r.UDP != nil {
-			probe("upstream_udp", func(c context.Context) string { return ProbeDNS(c, r, false) })
+			probe("upstream_udp", func(c context.Context) string { return ProbeDNS(c, r, false, name) })
 		}
 		if r.TCP != nil {
-			probe("upstream_tcp", func(c context.Context) string { return ProbeDNS(c, r, true) })
+			probe("upstream_tcp", func(c context.Context) string { return ProbeDNS(c, r, true, name) })
 		}
 	}
 	if allowTLS && r.TCP != nil {

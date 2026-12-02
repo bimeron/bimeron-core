@@ -19,7 +19,11 @@ type diagnosticCapabilities struct {
 }
 
 type diagnosticService struct {
+	virtualDNS      func(context.Context, string) map[string]string
 	lastObservation time.Time
+	signalAt        time.Time
+	signalAttempt   int
+	signalSession   string
 	warningSession  string
 	warningAttempt  int
 	warningAt       time.Time
@@ -115,7 +119,7 @@ func (d *diagnosticService) advance(s *Server, st core.Status, now time.Time) {
 			}
 			if j.series.Slots[0].Outcome != "" {
 				if j.cancelProbe == nil {
-					ctx, cancel := context.WithTimeout(d.lifetime, 15*time.Second)
+					ctx, cancel := context.WithTimeout(d.lifetime, 22*time.Second)
 					j.cancelProbe = cancel
 					j.step = "checking_profile"
 					j.changed(s, now)
@@ -447,20 +451,28 @@ func (d *diagnosticService) ping(s *Server, r diagnosticFrame, a Response) Respo
 }
 
 type diagnosticProfileProvider interface {
-	DiagnosticProfileProbe(string, int) func(context.Context) map[string]string
+	DiagnosticProfileProbe(string, int) func(context.Context, string) map[string]string
 }
 
 func (d *diagnosticService) checkProfile(ctx context.Context, s *Server, j *diagnosticJob) {
 	facts := map[string]string{}
-	if provider, ok := s.engine.(diagnosticProfileProvider); ok {
-		if probe := provider.DiagnosticProfileProbe(j.session, j.attempt); probe != nil {
-			facts = probe(ctx)
-		}
-	}
+	name := slotName(0, j.series.Slots[0].CatalogueID)
 	if ctx.Err() == nil {
 		facts["udp_bind"] = d.bindProbe()
 		if facts["udp_bind"] == "bind_10055_confirmed" && d.portOwner != nil {
 			for k, v := range d.portOwner(ctx) {
+				facts[k] = v
+			}
+		}
+	}
+	if ctx.Err() == nil && name != "" && j.series.Slots[0].Outcome != "missed" && d.virtualDNS != nil {
+		for k, v := range d.virtualDNS(ctx, name) {
+			facts[k] = v
+		}
+	}
+	if provider, ok := s.engine.(diagnosticProfileProvider); ok && name != "" && j.series.Slots[0].Outcome != "missed" {
+		if probe := provider.DiagnosticProfileProbe(j.session, j.attempt); probe != nil {
+			for k, v := range probe(ctx, name) {
 				facts[k] = v
 			}
 		}
@@ -510,17 +522,27 @@ func (d *diagnosticService) observe(s *Server, event core.Event) {
 	if event.State != core.Connected || d.bindProbe == nil || now.Sub(event.Time) > 10*time.Second {
 		return
 	}
-	d.mu.Lock()
-	if now.Sub(d.lastObservation) < 10*time.Second || d.job != nil && d.job.phase == "running" {
-		d.mu.Unlock()
-		return
-	}
-	d.lastObservation = now
-	d.mu.Unlock()
 	st := s.engine.Status()
 	if !supportedDiagnosticStatus(st) || st.Session.ID != event.DiagnosticSession || st.Attempt != event.Attempt {
 		return
 	}
+	d.mu.Lock()
+	if d.job != nil && d.job.phase == "running" {
+		d.mu.Unlock()
+		return
+	}
+	if event.DiagnosticSession != d.signalSession || event.Attempt != d.signalAttempt || now.Sub(d.signalAt) > 30*time.Second {
+		d.signalSession, d.signalAttempt, d.signalAt = event.DiagnosticSession, event.Attempt, event.Time
+		d.mu.Unlock()
+		return
+	}
+	if !event.Time.After(d.signalAt) || now.Sub(d.lastObservation) < 10*time.Second {
+		d.mu.Unlock()
+		return
+	}
+	d.lastObservation = now
+	d.signalAt = event.Time
+	d.mu.Unlock()
 	outcome := d.bindProbe()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -534,4 +556,8 @@ func (d *diagnosticService) observe(s *Server, event core.Event) {
 	} else {
 		d.warningSession = ""
 	}
+}
+
+func (s *Server) SetVirtualDNSProbe(probe func(context.Context, string) map[string]string) {
+	s.diagnostics.virtualDNS = probe
 }
