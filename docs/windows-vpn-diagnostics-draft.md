@@ -2,7 +2,15 @@
 
 The approved baseline uses one JSON line per request and response with a 16 KiB request limit. The frozen base fixtures have SHA-256 `bba75ed32bd083bce312cee20795d8266a7608d1fa5aefbd597af0d0c1cea7c6`. A separate detail fixture covers slots, ping and report pagination.
 
-An issued slot carries an opaque slot ID, a catalogue ID shared by Core and Desktop, the record type and an absolute UTC deadline. Core schedules 16 slots at 20-second intervals, including the slot at 300 seconds. Each gets a five-second response window. A first lookup after the deadline leaves that slot missed. Desktop resolves only locally recognized catalogue entries and reports missing cache evidence or an unavailable entry as missed. The fixture catalogue ID is illustrative.
+An issued slot carries an opaque slot ID, a primary catalogue ID shared by Core and Desktop, the record type and an absolute UTC deadline. Core schedules 16 slots at 20-second intervals, including the slot at 300 seconds. Each gets a five-second response window. A first lookup after the deadline leaves that slot missed.
+
+## Catalogue v1
+
+The ordered A lookup pairs in `windows-vpn-dns-catalogue-v1.json` are fixed for diagnostics v1. The issued primary ID identifies the pair. For example, `dns-a-01` selects misis.ru first and `dns-a-17` selects mospolytech.ru as that slot's reserve. Resolve each name as absolute. Each slot has exclusive use of its pair.
+
+Desktop checks the local Windows DNS cache immediately before lookup, without network I/O or cache flushing. Treat any positive, negative or alias entry for that name as cached. Unknown cache state never qualifies as cold. In candidate order, skip names already used by this diagnostic operation, skip cached names, and issue exactly one ordinary system A lookup for the first confirmed absent name. A cached primary permits a local switch to the assigned reserve without another IPC round trip. Once any lookup starts its result is final for the slot, including NODATA, NXDOMAIN, error or timeout. Never use a reserve to retry it.
+
+Submit the selected ID in `diagnostic_sample.catalogue_id`. Core accepts only an issued slot's primary or its assigned reserve and a single submission before the deadline. For a slot with no lookup, submit the primary ID, `outcome="missed"`, no elapsed_ms, and a `reason` of `all_cached` if both names are known cached, `cache_unknown` if any unused candidate's cache state was unknown, or `pool_exhausted` otherwise. These are missed slots, never DNS failures. Cache inspection never exports unrelated names. A lost submission or disconnected probe must not trigger another lookup for that slot.
 
 Ping always carries the measured generation and observation time. A successful measurement includes elapsed milliseconds. Timeout includes the attempted method and node. Unavailable omits the measurement. Report entries retain order across pages. The final page omits next_cursor. A stale cursor requires restarting the read from page one of the current report.
 
