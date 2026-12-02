@@ -1,8 +1,10 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -22,6 +24,8 @@ import (
 	"bimeron/internal/sshtunnel"
 	"bimeron/internal/systemvpn"
 	"bimeron/internal/telemetry"
+	"bimeron/internal/vpn"
+	"bimeron/internal/xrayjson"
 )
 
 type Profile = accesskey.Profile
@@ -44,6 +48,7 @@ type SessionConfig struct {
 	doh                    []dnsconfig.DoHEndpoint
 	retainNativeProtection func() bool
 	commitNativeStop       func() bool
+	xrayConfig             json.RawMessage
 	nativeUpdate           func(func(*NativeStatus))
 	IKEv2                  *IKEv2Config
 	ProfileID, ProfileName string
@@ -96,6 +101,20 @@ func DefaultConfig() SessionConfig {
 }
 
 func LoadConfig(path string) (SessionConfig, error) {
+	// A subscription record is private JSON. Legacy INI profiles continue to
+	// use the file-aware parser so their relative resources retain meaning.
+	if data, err := safefile.Read(path, xrayjson.MaxBytes+4096); err == nil {
+		if normalized := bytes.TrimSpace(data); len(normalized) > 0 && normalized[0] == '{' {
+			if record, ok := decodeXrayRecord(normalized); ok {
+				session, err := configFromXrayRecord(record)
+				if err != nil {
+					return SessionConfig{}, err
+				}
+				session.ProfileID, err = ProfileIdentity(path)
+				return session, err
+			}
+		}
+	}
 	c, err := config.Load(path)
 	if err != nil {
 		return SessionConfig{}, err
@@ -106,6 +125,41 @@ func LoadConfig(path string) (SessionConfig, error) {
 	}
 	session.ProfileID, err = ProfileIdentity(path)
 	return session, err
+}
+
+func decodeXrayRecord(data []byte) (xrayjson.Record, bool) {
+	var record xrayjson.Record
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if !json.Valid(data) || decoder.Decode(&record) != nil || record.Kind != xrayjson.Kind {
+		return xrayjson.Record{}, false
+	}
+	return record, true
+}
+
+func configFromXrayRecord(record xrayjson.Record) (SessionConfig, error) {
+	if record.Version != xrayjson.Version {
+		return SessionConfig{}, problem.New("unsupported_xray_record_version", "unsupported XRAY_JSON record version")
+	}
+	if diagnostic := xrayjson.CheckSettings(record.Config); diagnostic != nil {
+		return SessionConfig{}, problem.New(diagnostic.Code, "invalid XRAY_JSON record")
+	}
+	_, _, release, err := xrayjson.OpenSelf()
+	if err != nil {
+		return SessionConfig{}, problem.New("xray_worker_unavailable", "XRAY_JSON worker unavailable")
+	}
+	release()
+	cfg := DefaultConfig()
+	cfg.xrayConfig = record.Config
+	cfg.KillSwitch = true
+	cfg.DNS = []string{vpn.DNSAddress}
+	var label struct {
+		Remarks string `json:"remarks"`
+	}
+	if json.Unmarshal(record.Config, &label) == nil {
+		cfg.ProfileName = label.Remarks
+	}
+	return cfg, nil
 }
 
 // LoadConfigData is for sandboxed hosts. It never accesses configuration/key
@@ -282,7 +336,7 @@ func (c SessionConfig) validate() error {
 			}
 		}
 	}
-	if c.Resolve == nil {
+	if c.Resolve == nil && c.xrayConfig == nil {
 		return problem.New("access_key_missing", "missing access key resolver").In("AccessKey")
 	}
 	// Like the profile parser, check listener credentials in every mode.

@@ -395,6 +395,7 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		if err = copyServiceFile(executable, dest); err != nil {
 			return err
 		}
+
 		dll := filepath.Join(dir, "wintun.dll")
 		// Verify the copies inside the protected directory against the pinned
 		// release digests; the source folder may be writable by other users.

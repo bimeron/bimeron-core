@@ -194,6 +194,13 @@ func Configure(ctx context.Context, c Config) (SetupTiming, error) {
 	if err := ctx.Err(); err != nil {
 		return SetupTiming{}, errors.Join(err, Cleanup(c))
 	}
+	// Windows can install routes while the new source addresses are tentative.
+	// Wait for duplicate-address detection before declaring the link usable.
+	readyStart := time.Now()
+	if err := nativeWaitAddresses(ctx, c); err != nil {
+		return SetupTiming{}, errors.Join(err, Cleanup(c))
+	}
+	addressMs += time.Since(readyStart).Milliseconds()
 	routeStart := time.Now()
 	if err := nativeAddRoutes(c); err != nil {
 		return SetupTiming{}, errors.Join(err, Cleanup(c))

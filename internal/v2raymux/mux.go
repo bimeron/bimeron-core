@@ -1,9 +1,10 @@
-// Package v2raymux implements TCP sessions using the V2Ray Mux wire protocol.
+// Package v2raymux implements stream and datagram sessions using the V2Ray Mux wire protocol.
 package v2raymux
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -38,9 +39,28 @@ type Pool struct {
 }
 
 func New(endpoint transport.StreamEndpoint, concurrency uint32, target string) (*Pool, error) {
+	pool, err := NewDynamic(endpoint, concurrency)
+	if err != nil {
+		return nil, err
+	}
+	pool.target, err = encodeTarget(1, target)
+	if err != nil {
+		_ = pool.Close()
+		return nil, err
+	}
+	return pool, nil
+}
+
+// NewDynamic opens a pool whose logical sessions provide their own targets.
+func NewDynamic(endpoint transport.StreamEndpoint, concurrency uint32) (*Pool, error) {
 	if endpoint == nil || concurrency == 0 {
 		return nil, fmt.Errorf("invalid Mux endpoint or concurrency")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Pool{endpoint: endpoint, concurrency: concurrency, workers: make(map[*worker]struct{}), ctx: ctx, cancel: cancel}, nil
+}
+
+func encodeTarget(network byte, target string) ([]byte, error) {
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, fmt.Errorf("invalid Mux target")
@@ -49,7 +69,7 @@ func New(endpoint transport.StreamEndpoint, concurrency uint32, target string) (
 	if err != nil || port == 0 || host == "" {
 		return nil, fmt.Errorf("invalid Mux target")
 	}
-	address := binary.BigEndian.AppendUint16([]byte{1}, uint16(port))
+	address := binary.BigEndian.AppendUint16([]byte{network}, uint16(port))
 	if ip := net.ParseIP(host); ip != nil {
 		if v4 := ip.To4(); v4 != nil {
 			address = append(address, 1)
@@ -65,11 +85,41 @@ func New(endpoint transport.StreamEndpoint, concurrency uint32, target string) (
 		address = append(address, 2, byte(len(host)))
 		address = append(address, host...)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	return &Pool{endpoint: endpoint, concurrency: concurrency, target: address, workers: make(map[*worker]struct{}), ctx: ctx, cancel: cancel}, nil
+	return address, nil
 }
 
 func (p *Pool) ConnectStream(ctx context.Context) (transport.StreamConn, error) {
+	if len(p.target) == 0 {
+		return nil, fmt.Errorf("missing fixed Mux destination")
+	}
+	return p.connect(ctx, p.target, false)
+}
+
+func (p *Pool) DialStream(ctx context.Context, target string) (transport.StreamConn, error) {
+	address, err := encodeTarget(1, target)
+	if err != nil {
+		return nil, err
+	}
+	return p.connect(ctx, address, false)
+}
+
+// DialDatagrams opens a connected XUDP session. Each Write and Read transfers
+// one datagram. The new-session frame is delayed until the first datagram.
+func (p *Pool) DialDatagrams(ctx context.Context, target string) (net.Conn, error) {
+	address, err := encodeTarget(2, target)
+	if err != nil {
+		return nil, err
+	}
+	return p.connect(ctx, address, true)
+}
+
+func (p *Pool) connect(ctx context.Context, address []byte, packet bool) (transport.StreamConn, error) {
+	var id [8]byte
+	if packet {
+		if _, err := rand.Read(id[:]); err != nil {
+			return nil, err
+		}
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -84,7 +134,7 @@ func (p *Pool) ConnectStream(ctx context.Context) (transport.StreamConn, error) 
 				continue
 			}
 			w.next++
-			s := &stream{worker: w, id: w.next, done: make(chan struct{}), changed: make(chan struct{})}
+			s := &stream{worker: w, id: w.next, packet: packet, done: make(chan struct{}), changed: make(chan struct{})}
 			s.ctx, s.cancel = context.WithCancel(context.Background())
 			w.sessions[s.id] = s
 			if w.idle != nil {
@@ -92,7 +142,12 @@ func (p *Pool) ConnectStream(ctx context.Context) (transport.StreamConn, error) 
 				w.idle = nil
 			}
 			p.mu.Unlock()
-			meta := append([]byte{byte(s.id >> 8), byte(s.id), 1, 0}, p.target...)
+			meta := append([]byte{byte(s.id >> 8), byte(s.id), 1, 0}, address...)
+			if packet {
+				meta[3] = 1
+				s.first = append(meta, id[:]...)
+				return s, nil
+			}
 			deadline, _ := ctx.Deadline()
 			if err := w.send(ctx, nil, deadline, meta, nil); err != nil {
 				s.finish(err)
@@ -388,6 +443,10 @@ type stream struct {
 	writeMu                     sync.Mutex
 	mu                          sync.Mutex
 	buffer                      bytes.Buffer
+	packet                      bool
+	first                       []byte // Protected by writeMu.
+	datagrams                   [][]byte
+	buffered                    int
 	closed                      bool
 	writing                     bool
 	ctx                         context.Context
@@ -422,6 +481,18 @@ func (s *stream) deliver(data []byte) bool {
 	if s.closed {
 		return true
 	}
+	if s.packet {
+		if len(data) == 0 {
+			return true
+		}
+		if len(data)+s.buffered > maxBuffered || len(s.datagrams) >= 256 {
+			return false
+		}
+		s.datagrams = append(s.datagrams, data)
+		s.buffered += len(data)
+		s.signal()
+		return true
+	}
 	if len(data)+s.buffer.Len() > maxBuffered {
 		return false
 	}
@@ -438,6 +509,15 @@ func (s *stream) Read(b []byte) (int, error) {
 		if !s.readDeadline.IsZero() && !time.Now().Before(s.readDeadline) {
 			s.mu.Unlock()
 			return 0, os.ErrDeadlineExceeded
+		}
+		if len(s.datagrams) > 0 {
+			data := s.datagrams[0]
+			s.datagrams[0] = nil
+			s.datagrams = s.datagrams[1:]
+			s.buffered -= len(data)
+			n := copy(b, data)
+			s.mu.Unlock()
+			return n, nil
 		}
 		if s.buffer.Len() > 0 {
 			n, _ := s.buffer.Read(b)
@@ -467,6 +547,20 @@ func (s *stream) Write(b []byte) (int, error) {
 	s.mu.Unlock()
 	if closed {
 		return 0, net.ErrClosed
+	}
+	if s.packet {
+		if len(b) == 0 || len(b) > chunkSize-666 {
+			return 0, fmt.Errorf("invalid XUDP datagram length")
+		}
+		meta := []byte{byte(s.id >> 8), byte(s.id), 2, 1}
+		if s.first != nil {
+			meta = s.first
+		}
+		if err := s.worker.send(context.Background(), s, time.Time{}, meta, b); err != nil {
+			return 0, err
+		}
+		s.first = nil
+		return len(b), nil
 	}
 	written := 0
 	for len(b) > 0 {

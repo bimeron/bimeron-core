@@ -6,11 +6,14 @@ import (
 
 	"bimeron/internal/config"
 	"bimeron/internal/wgconf"
+	"bimeron/internal/xrayjson"
 )
 
 // Capabilities describes what the current build supports on this platform.
 // A GUI should read these instead of assuming feature parity across targets.
 type Capabilities struct {
+	XrayJSONSourceSyntax   int               `json:"xrayJsonSourceSyntax,omitempty"`
+	XrayJSONSubscription   int               `json:"xrayJsonSubscription,omitempty"`
 	GuardedRestoreContract int               `json:"guarded_restore_contract,omitempty"`
 	GeoIPSplit             bool              `json:"geoip_split"`
 	GeoSiteSplit           bool              `json:"geosite_split"`
@@ -116,6 +119,11 @@ func PlatformCapabilities() Capabilities {
 		c.DomainSplit = true
 		c.KillSwitch = true
 		c.KillSwitchHold = true
+		if _, _, release, err := xrayjson.OpenSelf(); err == nil {
+			release()
+			c.XrayJSONSubscription = xrayjson.Version
+			c.XrayJSONSourceSyntax = xrayjson.SourceSyntax
+		}
 	case "darwin":
 		c.VPN = true
 		c.DomainSplit = true

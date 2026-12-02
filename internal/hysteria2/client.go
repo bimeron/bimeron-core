@@ -109,14 +109,60 @@ func newClient(ctx context.Context, profile accesskey.Profile, dialer net.Dialer
 		return nil, classify(err)
 	}
 	factory := &connFactory{ctx: ctx, control: dialer}
+	return connectClient(ctx, profile, endpoint, factory, func() {
+		if factory.stop != nil {
+			factory.stop()
+		}
+	}, roots)
+}
+
+// NewBrokered obtains the connected UDP socket and resolved peer from the parent.
+func NewBrokered(ctx context.Context, profile accesskey.Profile, dial func(context.Context, string, string) (net.Conn, error)) (*Client, error) {
+	return newBrokered(ctx, profile, dial, nil)
+}
+
+func newBrokered(ctx context.Context, profile accesskey.Profile, dial func(context.Context, string, string) (net.Conn, error), roots *x509.CertPool) (*Client, error) {
+	if dial == nil || profile.Type != "hysteria2" || profile.Hysteria2.Validate(profile.TCP.Host, profile.TCP.Port) != nil {
+		return nil, &Failure{"hysteria2_invalid_config", "configuration", false}
+	}
+	c, err := dial(ctx, "udp", net.JoinHostPort(profile.TCP.Host, strconv.Itoa(profile.TCP.Port)))
+	if err != nil {
+		return nil, classify(err)
+	}
+	address, ok := c.RemoteAddr().(*net.UDPAddr)
+	if !ok {
+		_ = c.Close()
+		return nil, errors.New("invalid broker UDP peer")
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	client, err := connectClient(ctx, profile, address, brokerPacket{c}, func() { stop() }, roots)
+	if err != nil {
+		_ = c.Close()
+	}
+	return client, err
+}
+
+type brokerPacket struct{ net.Conn }
+
+func (p brokerPacket) New(net.Addr) (net.PacketConn, error) { return p, nil }
+func (p brokerPacket) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, err := p.Read(b)
+	return n, p.RemoteAddr(), err
+}
+func (p brokerPacket) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if addr.String() != p.RemoteAddr().String() {
+		return 0, errors.New("unexpected broker UDP peer")
+	}
+	return p.Write(b)
+}
+
+func connectClient(ctx context.Context, profile accesskey.Profile, endpoint net.Addr, factory hy.ConnFactory, releaseSetup func(), roots *x509.CertPool) (*Client, error) {
 	fingerprint := quic.QUICFingerprint(profile.Hysteria2.Fingerprint)
 	if fingerprint == "firefox" {
 		fingerprint = quic.QUICFirefox116
 	}
 	upstream, info, err := hy.NewClient(&hy.Config{ConnFactory: factory, ServerAddr: endpoint, Auth: profile.Hysteria2.Password, QUICConfig: hy.QUICConfig{Fingerprint: fingerprint}, TLSConfig: hy.TLSConfig{ServerName: profile.Hysteria2.ServerName, RootCAs: roots}})
-	if factory.stop != nil {
-		factory.stop()
-	}
+	releaseSetup()
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, context.Canceled

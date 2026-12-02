@@ -45,6 +45,9 @@ func (a *arena) Alloc(length uintptr) unsafe.Pointer {
 	if length == 0 {
 		panic("can't allocate zero bytes")
 	}
+	// Preserve the Windows heap's eight-byte alignment for WFP structures.
+	const alignment = 8
+	length = (length + alignment - 1) &^ (alignment - 1)
 	if length > a.remaining {
 		a.grow()
 	}

@@ -26,7 +26,7 @@ type Client struct {
 	method     string
 	key        []byte
 	server     string
-	dialer     net.Dialer
+	dialUDP    func(context.Context, string, string) (net.Conn, error)
 	identities []identity
 	endpoint   transport.StreamEndpoint
 	streamOnly bool
@@ -38,6 +38,30 @@ func New(e accesskey.Endpoint, dialer net.Dialer) (*Client, error) {
 		c.streamOnly = false
 	}
 	return c, err
+}
+
+// NewBrokered uses the parent broker for both server socket types.
+func NewBrokered(e accesskey.Endpoint, dial func(context.Context, string, string) (net.Conn, error)) (*Client, error) {
+	if dial == nil {
+		return nil, fmt.Errorf("missing Shadowsocks broker")
+	}
+	endpoint := transport.FuncStreamEndpoint(func(ctx context.Context) (transport.StreamConn, error) {
+		conn, err := dial(ctx, "tcp", net.JoinHostPort(e.Host, strconv.Itoa(e.Port)))
+		if err != nil {
+			return nil, err
+		}
+		if stream, ok := conn.(transport.StreamConn); ok {
+			return stream, nil
+		}
+		_ = conn.Close()
+		return nil, fmt.Errorf("broker stream cannot half-close")
+	})
+	client, err := NewWithEndpoint(e, net.Dialer{}, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	client.dialUDP, client.streamOnly = dial, false
+	return client, nil
 }
 
 // NewWithEndpoint uses a custom stream endpoint without enabling native UDP.
@@ -55,7 +79,7 @@ func NewWithEndpoint(e accesskey.Endpoint, dialer net.Dialer, endpoint transport
 	if endpoint == nil {
 		return nil, fmt.Errorf("missing Shadowsocks stream endpoint")
 	}
-	c := &Client{method: e.Cipher, key: keys[len(keys)-1], server: net.JoinHostPort(e.Host, strconv.Itoa(e.Port)), dialer: dialer, endpoint: endpoint, streamOnly: true}
+	c := &Client{method: e.Cipher, key: keys[len(keys)-1], server: net.JoinHostPort(e.Host, strconv.Itoa(e.Port)), dialUDP: dialer.DialContext, endpoint: endpoint, streamOnly: true}
 	for i, key := range keys[:len(keys)-1] {
 		block, err := aes.NewCipher(key)
 		if err != nil {
