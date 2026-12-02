@@ -363,3 +363,47 @@ func TestDiagnosticRepairReportsWhyItSkipped(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnosticDispatchEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, backend string
+		allow, owner, want  bool
+	}{
+		{"service", "vpn", "", true, true, true},
+		{"ordinary_daemon", "vpn", "", false, true, false},
+		{"proxy", "proxy", "", true, true, false},
+		{"native", "vpn", "ikev2", true, true, false},
+		{"other_owner", "vpn", "", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, e := guardServer()
+			e.state = core.Connected
+			e.info = &core.SessionInfo{ID: "s", Mode: tc.mode, Backend: tc.backend, Active: true}
+			if tc.allow {
+				s.ConfigureServiceDiagnostics(context.Background(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return tc.owner }})
+			}
+			var hello Response
+			if err := json.Unmarshal(daemonWire(t, s, `{"version":1,"id":"hello","command":"hello"}`), &hello); err != nil {
+				t.Fatal(err)
+			}
+			if (hello.Diagnostics != nil) != tc.want {
+				t.Fatal(hello)
+			}
+			if tc.allow {
+				invalid := fmt.Sprintf(`{"version":1,"id":"r","command":"diagnostic_start","instance":%q,"session":"s","attempt":0,"retry_key":"key","kind":"repair","service":"arbitrary"}`, s.instance)
+				var refused Response
+				if err := json.Unmarshal(daemonWire(t, s, invalid), &refused); err != nil || refused.Error == "" || s.diagnostics.job != nil {
+					t.Fatal(refused, err)
+				}
+			}
+			for _, cmd := range []string{"diagnostic_start", "diagnostic_report", "diagnostic_sample", "diagnostic_ping", "diagnostic_stop", "diagnostic_snapshot"} {
+				if got := s.readinessResponse(Request{Version: 1, Command: cmd}); got.Error == "" {
+					t.Fatal("readiness accepted", cmd)
+				}
+				if got := s.foregroundDispatcher(context.Background(), Request{Version: 1, Command: cmd}); got.Error == "" {
+					t.Fatal("foreground accepted", cmd)
+				}
+			}
+		})
+	}
+}
