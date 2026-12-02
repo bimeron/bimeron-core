@@ -30,6 +30,7 @@ const (
 // or credentials. Events may be dropped if the consumer is slow; Status is authoritative.
 
 type Event struct {
+	DiagnosticSession  string    `json:"-"`
 	ReconnectAttempt   int       `json:",omitempty"`
 	ReconnectLimit     int       `json:",omitempty"`
 	ReconnectCycle     int       `json:",omitempty"`
@@ -305,7 +306,11 @@ func (e *Engine) emitLocked(code, message string) {
 }
 func (e *Engine) eventLocked(code, message string) Event {
 	s := e.statusLocked()
-	return Event{Time: time.Now(), State: s.State, Code: code, Message: message, Attempt: s.Attempt, LastError: s.LastError, ErrorStage: s.ErrorStage, LastErrorPermanent: s.LastErrorPermanent,
+	session := ""
+	if code == "dns_failed" && s.Session != nil && s.Session.Active {
+		session = s.Session.ID
+	}
+	return Event{DiagnosticSession: session, Time: time.Now(), State: s.State, Code: code, Message: message, Attempt: s.Attempt, LastError: s.LastError, ErrorStage: s.ErrorStage, LastErrorPermanent: s.LastErrorPermanent,
 		ReconnectAttempt: s.ReconnectAttempt, ReconnectLimit: s.ReconnectLimit, ReconnectCycle: s.ReconnectCycle, ReconnectPhase: s.ReconnectPhase, NextAttemptAt: s.NextAttemptAt, KillSwitch: s.KillSwitch}
 }
 func (e *Engine) transition(state State, err error) {

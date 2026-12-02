@@ -122,3 +122,60 @@ func TestDiagnosticReloadInterruptsOnlyActiveJob(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnosticConfirmedWarningRequiresCurrentSession(t *testing.T) {
+	s, e := guardServer()
+	e.state = core.Connected
+	e.info = &core.SessionInfo{ID: "current", Mode: "vpn", Active: true}
+	now := time.Now()
+	s.clock = func() time.Time { return now }
+	s.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+	probes := 0
+	s.SetDiagnosticBindProbe(func() string { probes++; return "bind_10055_confirmed" }, nil)
+	ev := core.Event{Code: "dns_failed", DiagnosticSession: "old", State: core.Connected, Time: now}
+	s.diagnostics.observe(s, ev)
+	if probes != 0 || s.diagnostics.warningSession != "" {
+		t.Fatal("old generation probed")
+	}
+	now = now.Add(11 * time.Second)
+	ev.Time = now
+	ev.DiagnosticSession = "current"
+	s.diagnostics.observe(s, ev)
+	s.diagnostics.observe(s, ev)
+	if probes != 1 || s.diagnostics.warningSession != "current" {
+		t.Fatal(probes, s.diagnostics.warningSession)
+	}
+}
+func TestDiagnosticClassifyObservations(t *testing.T) {
+	for _, tc := range []struct {
+		first string
+		facts map[string]string
+		want  string
+	}{
+		{"timeout", map[string]string{"udp_bind": "bind_available"}, "dns_timeout"},
+		{"timeout", map[string]string{"udp_bind": "bind_available", "upstream_udp": "timeout", "upstream_tcp": "address"}, "udp_only_timeout"},
+		{"address", map[string]string{"udp_bind": "bind_available", "site_tls": "tls_failed", "control_tls": "verified"}, "site_tls_failure"},
+		{"missed", map[string]string{"udp_bind": "bind_available"}, "check_incomplete"},
+		{"timeout", map[string]string{"udp_bind": "bind_10055_confirmed"}, "bind_10055_confirmed"},
+	} {
+		_, got := classifyDiagnostic("quick", tc.first, tc.facts)
+		if got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+}
+
+func BenchmarkDiagnosticSnapshot(b *testing.B) {
+	j := diagnosticJob{id: "job", session: "session", kind: "dns_series", phase: "running", series: dnsSeries{Start: time.Now()}}
+	for i := 0; i < 8; i++ {
+		j.series.Slots[i].Outcome = "address"
+	}
+	j.series.Slots[8].Issued = true
+	b.ReportAllocs()
+	for b.Loop() {
+		data, err := json.Marshal(j.snapshot())
+		if err != nil || len(data) > 16384 {
+			b.Fatal("snapshot exceeded budget")
+		}
+	}
+}

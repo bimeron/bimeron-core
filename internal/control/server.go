@@ -55,6 +55,7 @@ type LoggedEvent struct {
 	Event    core.Event `json:"event"`
 }
 type Response struct {
+	DiagnosticWarning     map[string]any          `json:"diagnostic_warning,omitempty"`
 	Ping                  map[string]any          `json:"ping,omitempty"`
 	Diagnostics           *diagnosticCapabilities `json:"diagnostics,omitempty"`
 	Diagnostic            map[string]any          `json:"diagnostic,omitempty"`
@@ -262,6 +263,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) (result error) {
 					return
 				}
 				s.record(e)
+				if s.diagnostics != nil && e.Code == "dns_failed" && e.DiagnosticSession != "" {
+					s.diagnostics.observe(s, e)
+				}
 			}
 		}
 	}()

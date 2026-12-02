@@ -24,6 +24,27 @@ type dnsSlot struct {
 
 // submit validates the local probe's wire fields before changing slot state.
 func (s *dnsSeries) submit(index int, now time.Time, catalogueID, recordType, outcome, reason string, elapsedMS *int) bool {
+	if !validDiagnosticSample(index, catalogueID, recordType, outcome, reason, elapsedMS) {
+		return false
+	}
+	if !s.accept(index, now, outcome) {
+		return false
+	}
+	slot := &s.Slots[index]
+	slot.CatalogueID, slot.Reason = catalogueID, reason
+	if elapsedMS != nil {
+		value := *elapsedMS
+		slot.ElapsedMS = &value
+	}
+	return true
+}
+
+func validDiagnosticSample(index int, catalogueID, recordType, outcome, reason string, elapsedMS *int) bool {
+	switch outcome {
+	case "address", "nodata", "nxdomain", "timeout", "error", "missed":
+	default:
+		return false
+	}
 	if index < 0 || index >= seriesSlots || recordType != "A" {
 		return false
 	}
@@ -43,15 +64,6 @@ func (s *dnsSeries) submit(index int, now time.Time, catalogueID, recordType, ou
 		}
 	} else if reason != "" || elapsedMS == nil || *elapsedMS < 0 || int64(*elapsedMS) > slotTimeout.Milliseconds() {
 		return false
-	}
-	if !s.accept(index, now, outcome) {
-		return false
-	}
-	slot := &s.Slots[index]
-	slot.CatalogueID, slot.Reason = catalogueID, reason
-	if elapsedMS != nil {
-		value := *elapsedMS
-		slot.ElapsedMS = &value
 	}
 	return true
 }

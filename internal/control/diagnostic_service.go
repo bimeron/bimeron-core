@@ -19,16 +19,24 @@ type diagnosticCapabilities struct {
 }
 
 type diagnosticService struct {
-	bindProbe func() string
-	store     string
-	pingMu    sync.Mutex
-	mu        sync.Mutex
-	owner     func(net.Conn) bool
-	lifetime  context.Context
-	job       *diagnosticJob
-	history   map[string]*diagnosticJob
+	lastObservation time.Time
+	warningSession  string
+	warningAttempt  int
+	warningAt       time.Time
+	portOwner       func(context.Context) map[string]string
+	last            *diagnosticJob
+	bindProbe       func() string
+	store           string
+	pingMu          sync.Mutex
+	mu              sync.Mutex
+	owner           func(net.Conn) bool
+	lifetime        context.Context
+	job             *diagnosticJob
+	history         map[string]*diagnosticJob
 }
 type diagnosticJob struct {
+	profileID                                     string
+	build                                         core.BuildDetails
 	facts                                         map[string]string
 	cancelProbe                                   context.CancelFunc
 	id, key, kind, session, instance, phase, step string
@@ -42,7 +50,10 @@ func (s *Server) EnableServiceDiagnostics(ctx context.Context, owner func(net.Co
 
 func (s *Server) DisableServiceDiagnostics() { s.diagnostics = nil }
 
-func (s *Server) SetDiagnosticBindProbe(probe func() string) { s.diagnostics.bindProbe = probe }
+func (s *Server) SetDiagnosticBindProbe(probe func() string, owner func(context.Context) map[string]string) {
+	s.diagnostics.bindProbe = probe
+	s.diagnostics.portOwner = owner
+}
 
 func supportedDiagnosticStatus(st core.Status) bool {
 	return st.State == core.Connected && st.Session != nil && st.Session.Active && st.Session.Mode == "vpn" && st.Session.Backend != "ikev2"
@@ -221,7 +232,7 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	a.Status = s.engine.Status()
-	now := time.Now()
+	now := s.now()
 	d.advance(s, a.Status, now)
 	j := d.job
 	if r.Command == "diagnostic_start" {
@@ -259,11 +270,14 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			a.Error = "unavailable"
 			return a
 		}
-		j = &diagnosticJob{id: hex.EncodeToString(id[:]), instance: s.instance, session: r.Session, attempt: *r.Attempt, kind: r.Kind, key: r.RetryKey, phase: "running", step: r.Kind, series: dnsSeries{Start: now}}
+		j = &diagnosticJob{build: s.build(), profileID: a.Status.Session.ProfileID, id: hex.EncodeToString(id[:]), instance: s.instance, session: r.Session, attempt: *r.Attempt, kind: r.Kind, key: r.RetryKey, phase: "running", step: r.Kind, series: dnsSeries{Start: now}}
 		d.job = j
 		d.history[j.key] = j
 		d.advance(s, a.Status, now)
 		go d.run(s, j)
+	}
+	if r.Command == "diagnostic_snapshot" && r.JobID == "" && (j == nil || j.phase != "running") && d.warningSession != "" && supportedDiagnosticStatus(a.Status) && a.Status.Session.ID == d.warningSession && a.Status.Attempt == d.warningAttempt && now.Sub(d.warningAt) < time.Minute {
+		a.DiagnosticWarning = map[string]any{"instance": s.instance, "session": d.warningSession, "attempt": d.warningAttempt, "observed_at": d.warningAt.UTC(), "code": "bind_10055_confirmed"}
 	}
 	if j == nil {
 		if r.Command == "diagnostic_snapshot" && r.JobID == "" {
@@ -272,6 +286,9 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			a.Error = "job_not_found"
 		}
 		return a
+	}
+	if r.Command == "diagnostic_report" && r.JobID != "" && d.last != nil && r.JobID == d.last.id {
+		j = d.last
 	}
 	if r.JobID != "" && r.JobID != j.id {
 		a.Error = "job_not_found"
@@ -303,6 +320,15 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			}
 			found = true
 			if !now.Before(j.series.deadline(i)) {
+				slot := &j.series.Slots[i]
+				if slot.Issued && slot.Outcome == "missed" && !slot.Late {
+					// Validate the submitted catalogue entry and outcome without
+					// replacing the first result or moving the terminal timestamp.
+					if validDiagnosticSample(i, r.CatalogueID, r.RecordType, r.Outcome, r.Reason, r.ElapsedMS) {
+						slot.Late = true
+						j.changed(s, now)
+					}
+				}
 				a.Error = "slot_expired"
 				return a
 			}
@@ -356,7 +382,10 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 		}
 		_, zoneOffset := j.series.Start.Zone()
 		a.Report["utc_offset_seconds"] = zoneOffset
-		a.Report["core"] = s.build()
+		a.Report["core"] = j.build
+		if j.profileID != "" {
+			a.Report["profile_id"] = j.profileID
+		}
 		a.Report["instance"] = j.instance
 		a.Report["session"] = j.session
 		a.Report["attempt"] = j.attempt
@@ -430,6 +459,11 @@ func (d *diagnosticService) checkProfile(ctx context.Context, s *Server, j *diag
 	}
 	if ctx.Err() == nil {
 		facts["udp_bind"] = d.bindProbe()
+		if facts["udp_bind"] == "bind_10055_confirmed" && d.portOwner != nil {
+			for k, v := range d.portOwner(ctx) {
+				facts[k] = v
+			}
+		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -465,5 +499,39 @@ func classifyDiagnostic(kind, first string, facts map[string]string) (string, st
 		return "completed", "no_applicable_repair"
 	default:
 		return "completed", "system_address_received"
+	}
+}
+
+// A recent runtime DNS failure triggers only the bounded local bind check.
+// The event carries its session at emission; a detached message cannot make a
+// replacement session inherit an old warning.
+func (d *diagnosticService) observe(s *Server, event core.Event) {
+	now := s.now()
+	if event.State != core.Connected || d.bindProbe == nil || now.Sub(event.Time) > 10*time.Second {
+		return
+	}
+	d.mu.Lock()
+	if now.Sub(d.lastObservation) < 10*time.Second || d.job != nil && d.job.phase == "running" {
+		d.mu.Unlock()
+		return
+	}
+	d.lastObservation = now
+	d.mu.Unlock()
+	st := s.engine.Status()
+	if !supportedDiagnosticStatus(st) || st.Session.ID != event.DiagnosticSession || st.Attempt != event.Attempt {
+		return
+	}
+	outcome := d.bindProbe()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st = s.engine.Status()
+	if !supportedDiagnosticStatus(st) || st.Session.ID != event.DiagnosticSession || st.Attempt != event.Attempt {
+		return
+	}
+	if outcome == "bind_10055_confirmed" {
+		d.warningSession, d.warningAttempt, d.warningAt = st.Session.ID, st.Attempt, now
+		s.record(core.Event{Time: now, State: st.State, Code: "diagnostic_changed"})
+	} else {
+		d.warningSession = ""
 	}
 }

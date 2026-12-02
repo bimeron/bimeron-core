@@ -90,7 +90,7 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 			if err = server.SetDiagnosticStore(path); err != nil {
 				server.DisableServiceDiagnostics()
 			} else {
-				server.SetDiagnosticBindProbe(windowsnet.ProbeTunnelUDPAllocation)
+				server.SetDiagnosticBindProbe(windowsnet.ProbeTunnelUDPAllocation, windowsnet.InspectDiagnosticPortOwner)
 			}
 		}
 	}
