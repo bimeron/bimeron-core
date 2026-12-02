@@ -6,6 +6,8 @@ An issued slot carries an opaque slot ID, a primary catalogue ID shared by Core 
 
 ## Catalogue v1
 
+Every primary and reserve is an address probe. No catalogue entry is an intentional empty-answer control. A genuine NODATA is a completed lookup with no IPv4 address. Only 16 first-attempt address results qualify for interval_passed. Snapshot and report retain separate address, nodata, nxdomain, timeout, error and missed counts.
+
 The ordered A lookup pairs in `windows-vpn-dns-catalogue-v1.json` are fixed for diagnostics v1. The issued primary ID identifies the pair. For example, `dns-a-01` selects misis.ru first and `dns-a-17` selects mospolytech.ru as that slot's reserve. Resolve each name as absolute. Each slot has exclusive use of its pair.
 
 Desktop checks the local Windows DNS cache immediately before lookup, without network I/O or cache flushing. Treat any positive, negative or alias entry for that name as cached. Unknown cache state never qualifies as cold. In candidate order, skip names already used by this diagnostic operation, skip cached names, and issue exactly one ordinary system A lookup for the first confirmed absent name. A cached primary permits a local switch to the assigned reserve without another IPC round trip. Once any lookup starts its result is final for the slot, including NODATA, NXDOMAIN, error or timeout. Never use a reserve to retry it.

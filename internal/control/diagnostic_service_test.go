@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"testing"
+	"time"
 
 	"bimeron/core"
 )
@@ -67,5 +68,30 @@ func TestDiagnosticOwnerWireLifecycle(t *testing.T) {
 	owner = true
 	if call("diagnostic_stop", map[string]any{"job_id": id}).Diagnostic["phase"] != "stopped" {
 		t.Fatal("stop")
+	}
+}
+
+func TestDiagnosticAddressIntervalRequiresEveryAddress(t *testing.T) {
+	for _, tc := range []struct {
+		nodata int
+		step   string
+	}{{0, "interval_passed"}, {1, "interval_with_nodata"}, {16, "interval_with_nodata"}} {
+		s, e := guardServer()
+		e.state = core.Connected
+		e.info = &core.SessionInfo{ID: "x", Mode: "vpn", Active: true}
+		now := time.Now()
+		j := &diagnosticJob{session: "x", phase: "running", series: dnsSeries{Start: now.Add(-305 * time.Second), Finished: now}}
+		for i := range j.series.Slots {
+			j.series.Slots[i].Outcome = "address"
+			if i < tc.nodata {
+				j.series.Slots[i].Outcome = "nodata"
+			}
+		}
+		d := diagnosticService{job: j}
+		d.advance(s, e.Status(), now)
+		counts := j.snapshot()["outcomes"].(map[string]int)
+		if j.step != tc.step || (j.phase == "completed") != (tc.nodata == 0) || counts["address"] != 16-tc.nodata || counts["nodata"] != tc.nodata {
+			t.Fatal(j.step, j.phase, counts)
+		}
 	}
 }

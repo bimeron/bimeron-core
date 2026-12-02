@@ -19,6 +19,7 @@ type diagnosticCapabilities struct {
 }
 
 type diagnosticService struct {
+	pingMu   sync.Mutex
 	mu       sync.Mutex
 	owner    func(net.Conn) bool
 	lifetime context.Context
@@ -56,8 +57,10 @@ type diagnosticFrame struct {
 func (j *diagnosticJob) snapshot() map[string]any {
 	m := map[string]any{"job_id": j.id, "kind": j.kind, "instance": j.instance, "session": j.session, "attempt": j.attempt, "phase": j.phase, "step": j.step, "revision": j.revision, "total_slots": seriesSlots}
 	count := 0
+	outcomes := map[string]int{"address": 0, "nodata": 0, "nxdomain": 0, "timeout": 0, "error": 0, "missed": 0}
 	for i, slot := range j.series.Slots {
 		if slot.Outcome != "" {
+			outcomes[slot.Outcome]++
 			count++
 			continue
 		}
@@ -66,6 +69,7 @@ func (j *diagnosticJob) snapshot() map[string]any {
 		}
 	}
 	m["completed_slots"] = count
+	m["outcomes"] = outcomes
 	return m
 }
 
@@ -86,7 +90,11 @@ func (d *diagnosticService) advance(s *Server, st core.Status, now time.Time) {
 				switch slot.Outcome {
 				case "missed":
 					j.phase, j.step = "partial", "slots_missed"
-				case "address", "nodata":
+				case "address":
+				case "nodata":
+					if j.phase == "completed" {
+						j.phase, j.step = "failed", "interval_with_nodata"
+					}
 				default:
 					if j.phase != "partial" {
 						j.phase, j.step = "failed", "dns_failure"
@@ -148,6 +156,8 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 	allowed := map[string]bool{"version": true, "id": true, "instance": true, "command": true}
 	var keys []string
 	switch r.Command {
+	case "diagnostic_ping":
+		keys = []string{"session", "attempt"}
 	case "diagnostic_start":
 		keys = []string{"session", "attempt", "kind", "retry_key"}
 	case "diagnostic_sample":
@@ -168,6 +178,9 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			a.Error = "invalid_request"
 			return a
 		}
+	}
+	if r.Command == "diagnostic_ping" {
+		return d.ping(s, r, a)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -289,11 +302,56 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			entries = append(entries, entry)
 		}
 		a.Report = map[string]any{"schema_version": 1, "revision": j.revision, "job_id": j.id, "entries": entries, "started_at": j.series.Start.UTC(), "phase": j.phase}
+		a.Report["outcomes"] = j.snapshot()["outcomes"]
 		if !j.series.Finished.IsZero() {
 			a.Report["finished_at"] = j.series.Finished.UTC()
 			a.Report["elapsed_ms"] = j.series.Finished.Sub(j.series.Start).Milliseconds()
 		}
 	}
 	a.Diagnostic = j.snapshot()
+	return a
+}
+
+type diagnosticProbeProvider interface {
+	DiagnosticTCPProbe(string, int) (string, func(context.Context) error)
+}
+
+func (d *diagnosticService) ping(s *Server, r diagnosticFrame, a Response) Response {
+	if r.Attempt == nil || !supportedDiagnosticStatus(a.Status) || r.Session != a.Status.Session.ID || *r.Attempt != a.Status.Attempt {
+		a.Error = "stale_binding"
+		return a
+	}
+	if !d.pingMu.TryLock() {
+		a.Error = "busy"
+		return a
+	}
+	defer d.pingMu.Unlock()
+	provider, ok := s.engine.(diagnosticProbeProvider)
+	if !ok {
+		a.Error = "unsupported_action"
+		return a
+	}
+	node, probe := provider.DiagnosticTCPProbe(r.Session, *r.Attempt)
+	result := map[string]any{"instance": s.instance, "session": r.Session, "attempt": *r.Attempt, "observed_at": time.Now().UTC(), "outcome": "unavailable"}
+	if probe != nil {
+		ctx, cancel := context.WithTimeout(d.lifetime, 3*time.Second)
+		defer cancel()
+		start := time.Now()
+		err := probe(ctx)
+		result["method"] = "tcp_connect"
+		result["node"] = node
+		if err == nil {
+			result["outcome"] = "measured"
+			result["elapsed_ms"] = time.Since(start).Milliseconds()
+		} else if e, ok := err.(net.Error); ok && e.Timeout() {
+			result["outcome"] = "timeout"
+		}
+	}
+	a.Status = s.engine.Status()
+	if !supportedDiagnosticStatus(a.Status) || a.Status.Session.ID != r.Session || a.Status.Attempt != *r.Attempt {
+		a.Error = "stale_binding"
+		return a
+	}
+	a.Ping = result
 	return a
 }

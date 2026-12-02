@@ -324,6 +324,17 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 		return nil, nil, nil, nil, fault("transport_check_failed", true)
 	}
 	if c.endpointChanged != nil {
+		switch p.Type {
+		case "", "ss", "shadowsocks", "vless", "trojan", "vmess", "anytls", "ssh", "socks5", "http":
+			node := endpoints.tcp
+			endpoints.ping = func(ctx context.Context) error {
+				conn, err := outbound.DialContext(ctx, "tcp", node)
+				if err != nil {
+					return err
+				}
+				return conn.Close()
+			}
+		}
 		c.endpointChanged(endpoints)
 	}
 	h := directHandler(lifetime, c, path, report, metadata)
