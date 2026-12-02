@@ -328,7 +328,8 @@ func TestGeoSiteRouteWithIPIfNonMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := json.RawMessage(`{"dns":{"servers":["https://192.0.2.53/dns-query"]},"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"drop"}],"routing":{"domainStrategy":"IPIfNonMatch","domainMatcher":"hybrid","rules":[{"type":"field","domain":["geosite:managed"],"outboundTag":"drop"}]}}`)
-	p, diagnostic := compile(config)
+	operation := geoSiteSnapshot{read: func() ([]byte, error) { return readGeoSiteFiles("") }}
+	p, diagnostic := operation.compile(config)
 	if diagnostic != nil {
 		t.Fatal(diagnostic)
 	}

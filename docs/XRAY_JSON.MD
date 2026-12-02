@@ -107,9 +107,13 @@ protocol rules, and burst probe history with leastLoad qualification and fallbac
 On Linux, the installed CLI at `/usr/bin/bimeron-core` and service at
 `/usr/local/lib/bimeron/bimeron-core` use the packaged
 `/usr/share/bimeron/geodata/geosite.dat` for GeoSite rules. If that file is
-absent, Core looks beside the executable, as it does for portable and Windows
-installs. Import, preview and connection use the same lookup regardless of the
-directory from which Desktop or the service starts.
+absent, Core looks beside the executable. On Windows, the Desktop CLI and canonical SCM executable first check
+`geodata/geosite.dat` beside its executable. The canonical SCM executable in
+`Program Files/Bimeron Core` next checks `Program Files/Bimeron/geodata/geosite.dat`.
+If no packaged file exists, Core uses the executable-adjacent `geosite.dat`,
+including for portable installs. Windows packaged paths must be on a fixed
+disk and free of reparse points. An invalid packaged asset stops lookup.
+Import, preview and connection use the same lookup.
 IPIfNonMatch is admitted for this rule subset, which excludes IP predicates.
 The profile resolver uses the same outbound selection path as other traffic.
 VLESS WS/TLS supports the sample Mux policy with separate TCP and XUDP pools,

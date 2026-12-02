@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"bimeron/internal/routing"
 	"bimeron/internal/safefile"
@@ -14,13 +13,18 @@ import (
 // geoSiteSnapshot retains the first successful decode for one operation.
 type geoSiteSnapshot struct {
 	data *routing.GeoData
+	read func() ([]byte, error)
 }
 
 func (snapshot *geoSiteSnapshot) load() (*routing.GeoData, error) {
 	if snapshot.data != nil {
 		return snapshot.data, nil
 	}
-	data, err := readGeoSite()
+	read := snapshot.read
+	if read == nil {
+		read = readGeoSite
+	}
+	data, err := read()
 	if err != nil {
 		return nil, err
 	}
@@ -29,11 +33,6 @@ func (snapshot *geoSiteSnapshot) load() (*routing.GeoData, error) {
 		snapshot.data = decoded
 	}
 	return decoded, err
-}
-
-func readGeoSite() ([]byte, error) {
-	executable, _ := os.Executable()
-	return readGeoSiteFiles(packagedGeoSite(runtime.GOOS, executable))
 }
 
 func packagedGeoSite(goos, executable string) string {
@@ -46,10 +45,11 @@ func packagedGeoSite(goos, executable string) string {
 	return ""
 }
 
+const maxGeoSiteSize = 16 << 20
+
 func readGeoSiteFiles(packaged string) ([]byte, error) {
-	const maxSize = 16 << 20
 	if packaged != "" {
-		data, err := safefile.Read(packaged, maxSize)
+		data, err := safefile.Read(packaged, maxGeoSiteSize)
 		if !errors.Is(err, fs.ErrNotExist) {
 			return data, err
 		}
@@ -59,5 +59,5 @@ func readGeoSiteFiles(packaged string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return safefile.Read(filepath.Join(dir, "geosite.dat"), maxSize)
+	return safefile.Read(filepath.Join(dir, "geosite.dat"), maxGeoSiteSize)
 }

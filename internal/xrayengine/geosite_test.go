@@ -38,7 +38,7 @@ func TestGeoSiteOperationSnapshot(t *testing.T) {
 		}
 	}
 
-	var first geoSiteSnapshot
+	first := geoSiteSnapshot{read: func() ([]byte, error) { return readGeoSiteFiles("") }}
 	check(&first, "original", true)
 	writeAsset([]byte{0xff})
 	check(&first, "original", true)
@@ -49,7 +49,7 @@ func TestGeoSiteOperationSnapshot(t *testing.T) {
 	writeGroup("replacement")
 	check(&first, "original", false)
 	check(&first, "replacement", true)
-	var second geoSiteSnapshot
+	second := geoSiteSnapshot{read: first.read}
 	check(&second, "replacement", false)
 	check(&second, "original", true)
 }
