@@ -461,3 +461,43 @@ func TestDiagnosticRejectsUnreadableArchive(t *testing.T) {
 		}
 	}
 }
+func TestDiagnosticSimultaneousStartsShareOneJob(t *testing.T) {
+	s, e := guardServer()
+	e.state = core.Connected
+	e.info = &core.SessionInfo{ID: "live", Mode: "vpn", Active: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := s.ConfigureServiceDiagnostics(ctx, ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }}); err != nil {
+		t.Fatal(err)
+	}
+	request := func(id, key string) []byte {
+		b, err := json.Marshal(map[string]any{"version": 1, "id": id, "instance": s.instance, "command": "diagnostic_start", "session": "live", "attempt": 0, "kind": "dns_series", "retry_key": key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	gate := make(chan struct{})
+	results := make(chan Response, 8)
+	for i := 0; i < 8; i++ {
+		data := request(fmt.Sprint(i), "once")
+		go func() { <-gate; results <- s.diagnostics.request(s, nil, data) }()
+	}
+	close(gate)
+	var job any
+	for i := 0; i < 8; i++ {
+		r := <-results
+		if r.Error != "" || r.Diagnostic["job_id"] == nil {
+			t.Fatal(r)
+		}
+		if i == 0 {
+			job = r.Diagnostic["job_id"]
+		} else if r.Diagnostic["job_id"] != job {
+			t.Fatal("duplicate job")
+		}
+	}
+	other := s.diagnostics.request(s, nil, request("later", "different"))
+	if other.Error != "busy" || other.Diagnostic["job_id"] != job {
+		t.Fatal(other)
+	}
+}
