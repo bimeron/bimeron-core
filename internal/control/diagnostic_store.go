@@ -13,6 +13,7 @@ import (
 // The Windows service supplies a private directory under its protected install
 // root. The pathname never comes from a control request.
 type diagnosticRecord struct {
+	Facts                                    map[string]string
 	Version                                  int
 	ID, Kind, Session, Instance, Phase, Step string
 	Attempt, Revision                        int
@@ -23,7 +24,7 @@ func (d *diagnosticService) save(j *diagnosticJob) error {
 	if d.store == "" {
 		return nil
 	}
-	r := diagnosticRecord{1, j.id, j.kind, j.session, j.instance, j.phase, j.step, j.attempt, j.revision, j.series}
+	r := diagnosticRecord{j.facts, 1, j.id, j.kind, j.session, j.instance, j.phase, j.step, j.attempt, j.revision, j.series}
 	file, err := os.CreateTemp(filepath.Dir(d.store), ".diagnostic-*.tmp")
 	if err != nil {
 		return err
@@ -67,7 +68,7 @@ func (s *Server) SetDiagnosticStore(path string) error {
 		return fmt.Errorf("unsupported diagnostic record")
 	}
 	d.store = path
-	j := &diagnosticJob{id: r.ID, kind: r.Kind, session: r.Session, instance: r.Instance, phase: r.Phase, step: r.Step, attempt: r.Attempt, revision: r.Revision, series: r.Series}
+	j := &diagnosticJob{facts: r.Facts, id: r.ID, kind: r.Kind, session: r.Session, instance: r.Instance, phase: r.Phase, step: r.Step, attempt: r.Attempt, revision: r.Revision, series: r.Series}
 	if j.phase == "running" {
 		j.phase, j.step = "interrupted", "service_restarted"
 		j.revision++

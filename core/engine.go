@@ -156,6 +156,7 @@ func lastErrorCode(err error) string {
 
 type Engine struct {
 	diagnosticConnect func(context.Context) error
+	diagnosticFacts   func(context.Context) map[string]string
 	// lifecycle serializes Start and the cancellation step of Stop, so a
 	// kill switch handover cannot interleave with another session change.
 	lifecycle sync.Mutex
@@ -468,6 +469,7 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 	e.network = func() string { return observe(tunnel) }
 	e.status = Status{Session: info, State: Connecting, Since: time.Now()}
 	e.diagnosticConnect = nil
+	e.diagnosticFacts = nil
 	if cfg.IKEv2 != nil {
 		e.status.Native = &NativeStatus{ProfileReadiness: "not_checked", CredentialReadiness: "not_checked", CertificateReadiness: "not_checked", Requested: cfg.IKEv2.KillSwitch, WFP: "inactive", DNS: "inactive", RASCleanup: "not_started", DNSCleanup: "not_started", WFPCleanup: "not_started"}
 		cfg.nativeUpdate = func(update func(*NativeStatus)) {
@@ -637,6 +639,7 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 		defer e.mu.Unlock()
 		if e.status.Session != nil {
 			e.diagnosticConnect = endpoints.ping
+			e.diagnosticFacts = endpoints.facts
 			e.status.Session.ServerTCP = endpoints.tcp
 			e.status.Session.ServerUDP = endpoints.udp
 			e.status.Session.ServerTCPName = endpoints.tcpName

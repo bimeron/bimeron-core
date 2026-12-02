@@ -29,6 +29,8 @@ type diagnosticService struct {
 	history   map[string]*diagnosticJob
 }
 type diagnosticJob struct {
+	facts                                         map[string]string
+	cancelProbe                                   context.CancelFunc
 	id, key, kind, session, instance, phase, step string
 	attempt, revision                             int
 	series                                        dnsSeries
@@ -76,7 +78,8 @@ func (j *diagnosticJob) snapshot() map[string]any {
 	}
 	m["completed_slots"] = count
 	m["outcomes"] = outcomes
-	if j.kind == "quick" {
+	if j.kind == "quick" || j.kind == "repair" {
+		m["facts"] = j.facts
 		m["total_slots"] = 1
 	}
 	return m
@@ -89,22 +92,26 @@ func (d *diagnosticService) advance(s *Server, st core.Status, now time.Time) {
 	}
 	before := j.series
 	if !supportedDiagnosticStatus(st) || st.Session.ID != j.session || st.Attempt != j.attempt {
+		if j.cancelProbe != nil {
+			j.cancelProbe()
+		}
 		j.phase, j.step = "interrupted", "profile_changed"
 		j.series.Finished = now
 	} else {
-		if j.kind == "quick" && j.series.Slots[0].Outcome != "" {
-			first := j.series.Slots[0].Outcome
-			j.phase, j.step = "completed", d.bindProbe()
-			if j.step == "bind_inconclusive" || first == "missed" {
-				j.phase = "partial"
+		if j.kind == "quick" || j.kind == "repair" {
+			if j.series.Slots[0].Outcome == "" && !now.Before(j.series.deadline(0)) {
+				j.series.Slots[0].Outcome = "missed"
 			}
-			if j.step == "bind_available" && first != "address" && first != "missed" {
-				j.step = "dns_" + first
-				j.phase = "failed"
+			if j.series.Slots[0].Outcome != "" {
+				if j.cancelProbe == nil {
+					ctx, cancel := context.WithTimeout(d.lifetime, 15*time.Second)
+					j.cancelProbe = cancel
+					j.step = "checking_profile"
+					j.changed(s, now)
+					go d.checkProfile(ctx, s, j)
+				}
+				return
 			}
-			j.series.Finished = now
-			j.changed(s, now)
-			return
 		}
 		j.series.next(now)
 		if !j.series.Finished.IsZero() {
@@ -234,7 +241,7 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			a.Diagnostic = old.snapshot()
 			return a
 		}
-		if r.Kind != "dns_series" && !(r.Kind == "quick" && d.bindProbe != nil) {
+		if r.Kind != "dns_series" && !((r.Kind == "quick") && d.bindProbe != nil) {
 			a.Error = "unsupported_action"
 			return a
 		}
@@ -277,6 +284,9 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			return a
 		}
 		if j.phase == "running" {
+			if j.cancelProbe != nil {
+				j.cancelProbe()
+			}
 			j.phase, j.step = "stopped", "stopped"
 			j.series.Finished = now
 			j.changed(s, now)
@@ -309,9 +319,13 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			return a
 		}
 	case "diagnostic_report":
+		offset := 0
 		if r.Cursor != "" {
-			a.Error = "stale_cursor"
-			return a
+			if r.Cursor != fmt.Sprintf("%s.%d.8", j.id, j.revision) {
+				a.Error = "stale_cursor"
+				return a
+			}
+			offset = 8
 		}
 		entries := []map[string]any{}
 		for i, v := range j.series.Slots {
@@ -330,7 +344,25 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			}
 			entries = append(entries, entry)
 		}
-		a.Report = map[string]any{"schema_version": 1, "revision": j.revision, "job_id": j.id, "entries": entries, "started_at": j.series.Start.UTC(), "phase": j.phase}
+		if offset > len(entries) {
+			a.Error = "stale_cursor"
+			return a
+		}
+		end := min(len(entries), offset+8)
+		page := entries[offset:end]
+		a.Report = map[string]any{"schema_version": 1, "revision": j.revision, "job_id": j.id, "entries": page, "started_at": j.series.Start.UTC(), "phase": j.phase}
+		if end < len(entries) {
+			a.Report["next_cursor"] = fmt.Sprintf("%s.%d.%d", j.id, j.revision, end)
+		}
+		_, zoneOffset := j.series.Start.Zone()
+		a.Report["utc_offset_seconds"] = zoneOffset
+		a.Report["core"] = s.build()
+		a.Report["instance"] = j.instance
+		a.Report["session"] = j.session
+		a.Report["attempt"] = j.attempt
+		a.Report["mode"] = "vpn"
+		a.Report["step"] = j.step
+		a.Report["facts"] = j.facts
 		a.Report["outcomes"] = j.snapshot()["outcomes"]
 		if !j.series.Finished.IsZero() {
 			a.Report["finished_at"] = j.series.Finished.UTC()
@@ -383,4 +415,55 @@ func (d *diagnosticService) ping(s *Server, r diagnosticFrame, a Response) Respo
 	}
 	a.Ping = result
 	return a
+}
+
+type diagnosticProfileProvider interface {
+	DiagnosticProfileProbe(string, int) func(context.Context) map[string]string
+}
+
+func (d *diagnosticService) checkProfile(ctx context.Context, s *Server, j *diagnosticJob) {
+	facts := map[string]string{}
+	if provider, ok := s.engine.(diagnosticProfileProvider); ok {
+		if probe := provider.DiagnosticProfileProbe(j.session, j.attempt); probe != nil {
+			facts = probe(ctx)
+		}
+	}
+	if ctx.Err() == nil {
+		facts["udp_bind"] = d.bindProbe()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.job != j || j.phase != "running" {
+		return
+	}
+	st := s.engine.Status()
+	now := time.Now()
+	if !supportedDiagnosticStatus(st) || st.Session.ID != j.session || st.Attempt != j.attempt {
+		d.advance(s, st, now)
+		return
+	}
+	j.cancelProbe()
+	j.facts = facts
+	j.phase, j.step = classifyDiagnostic(j.kind, j.series.Slots[0].Outcome, facts)
+	j.series.Finished = now
+	j.changed(s, now)
+}
+
+func classifyDiagnostic(kind, first string, facts map[string]string) (string, string) {
+	switch {
+	case facts["udp_bind"] == "bind_10055_confirmed":
+		return "failed", "bind_10055_confirmed"
+	case first == "missed" || facts["udp_bind"] != "bind_available":
+		return "partial", "check_incomplete"
+	case first != "address" && facts["upstream_udp"] == "timeout" && facts["upstream_tcp"] == "address":
+		return "failed", "udp_only_timeout"
+	case first != "address":
+		return "failed", "dns_" + first
+	case facts["control_tls"] == "verified" && facts["site_tls"] == "tls_failed":
+		return "failed", "site_tls_failure"
+	case kind == "repair":
+		return "completed", "no_applicable_repair"
+	default:
+		return "completed", "system_address_received"
+	}
 }

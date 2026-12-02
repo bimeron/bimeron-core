@@ -18,6 +18,7 @@ import (
 	"bimeron/internal/masque"
 	"bimeron/internal/naive"
 	"bimeron/internal/proxy"
+	"bimeron/internal/routing"
 	"bimeron/internal/socksauth"
 	"bimeron/internal/sshtunnel"
 	"bimeron/internal/ssplugin"
@@ -324,6 +325,16 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 		return nil, nil, nil, nil, fault("transport_check_failed", true)
 	}
 	if c.endpointChanged != nil {
+		policy := c.Policy.Config()
+		allowTLS := p.Type != "wireguard" && policy.Default == routing.Proxy && len(policy.Rules) == 0
+		resolver := vpn.DNSResolver{DoH: doh, TCP: tcp, UDP: udp, Servers: c.DNS, DisableIPv6: c.DisableIPv6}
+		endpoints.facts = func(ctx context.Context) map[string]string {
+			probe, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(lifetime, cancel)
+			defer stop()
+			return vpn.ProfileDiagnosticFacts(probe, resolver, allowTLS)
+		}
 		switch p.Type {
 		case "", "ss", "shadowsocks", "vless", "trojan", "vmess", "anytls", "ssh", "socks5", "http":
 			node := endpoints.tcp
