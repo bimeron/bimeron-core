@@ -1,0 +1,242 @@
+[
+  {
+    "name": "legacy_hello",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {}
+    }
+  },
+  {
+    "name": "idle",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostics": {
+        "version": 1,
+        "actions": [
+          "quick",
+          "dns_series"
+        ]
+      },
+      "diagnostic": {
+        "phase": "idle"
+      }
+    }
+  },
+  {
+    "name": "series_running",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "running",
+        "step": "dns_series",
+        "completed_slots": 2,
+        "total_slots": 9
+      }
+    }
+  },
+  {
+    "name": "local_10055",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "bind_10055_confirmed"
+      }
+    }
+  },
+  {
+    "name": "unconfirmed_owner",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "owner_unconfirmed"
+      }
+    }
+  },
+  {
+    "name": "udp_timeout",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "udp_only_timeout"
+      }
+    }
+  },
+  {
+    "name": "site_tls",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "site_tls_failure"
+      }
+    }
+  },
+  {
+    "name": "repair_running",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "running",
+        "step": "repair"
+      }
+    }
+  },
+  {
+    "name": "repair_failed",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "failed",
+        "step": "service_start_failed"
+      }
+    }
+  },
+  {
+    "name": "successful_interval",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "interval_passed"
+      }
+    }
+  },
+  {
+    "name": "partial_interval",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "partial",
+        "step": "slots_missed"
+      }
+    }
+  },
+  {
+    "name": "profile_changed",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "interrupted",
+        "step": "profile_changed"
+      }
+    }
+  },
+  {
+    "name": "service_restarted",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "interrupted",
+        "step": "service_restarted"
+      }
+    }
+  },
+  {
+    "name": "stats_unavailable",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {
+        "Session": {
+          "active": true,
+          "mode": "vpn",
+          "stats_unavailable": true
+        }
+      }
+    }
+  },
+  {
+    "name": "owner_denied",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "error": "owner_denied"
+    }
+  },
+  {
+    "name": "stale_binding",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "error": "stale_binding"
+    }
+  },
+  {
+    "name": "retry_key_conflict",
+    "response": {
+      "id": "request-1",
+      "instance": "instance-1",
+      "version": 1,
+      "status": {},
+      "error": "retry_key_conflict"
+    }
+  }
+]
