@@ -27,6 +27,22 @@ func (d *diagnosticService) save(j *diagnosticJob) error {
 	if d.store == "" {
 		return nil
 	}
+	target := d.store
+	if j.phase == "running" {
+		target += ".active"
+	}
+	if err := d.writeRecord(j, target); err != nil {
+		return err
+	}
+	if j.phase != "running" {
+		d.last = j
+		if err := os.Remove(d.store + ".active"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+func (d *diagnosticService) writeRecord(j *diagnosticJob, target string) error {
 	r := diagnosticRecord{Build: j.build, ProfileID: j.profileID, Facts: j.facts, Version: 1, ID: j.id, Kind: j.kind, Session: j.session, Instance: j.instance, Phase: j.phase, Step: j.step, Attempt: j.attempt, Revision: j.revision, Series: j.series}
 	file, err := os.CreateTemp(filepath.Dir(d.store), ".diagnostic-*.tmp")
 	if err != nil {
@@ -43,20 +59,7 @@ func (d *diagnosticService) save(j *diagnosticJob) error {
 	if err != nil {
 		return err
 	}
-	target := d.store
-	if j.phase == "running" {
-		target += ".active"
-	}
-	if err = os.Rename(file.Name(), target); err != nil {
-		return err
-	}
-	if j.phase != "running" {
-		d.last = j
-		if err = os.Remove(d.store + ".active"); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
+	return os.Rename(file.Name(), target)
 }
 func (s *Server) SetDiagnosticStore(path string) error {
 	d := s.diagnostics
@@ -77,12 +80,20 @@ func (s *Server) SetDiagnosticStore(path string) error {
 	if active == nil {
 		return nil
 	}
+	if active.phase == "interrupted" && last != nil && last.id != active.id {
+		d.job = active
+		return nil
+	}
 	if last != nil && last.id == active.id && last.revision >= active.revision {
 		return nil
 	}
 	active.phase, active.step = "interrupted", "service_restarted"
 	active.revision++
 	active.series.Finished = time.Now()
+	if last != nil && last.id != active.id {
+		d.job = active
+		return d.writeRecord(active, path+".active")
+	}
 	if err = d.save(active); err != nil {
 		return err
 	}

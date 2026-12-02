@@ -55,15 +55,17 @@ type LoggedEvent struct {
 	Event    core.Event `json:"event"`
 }
 type Response struct {
-	DiagnosticWarning     map[string]any          `json:"diagnostic_warning,omitempty"`
-	Ping                  map[string]any          `json:"ping,omitempty"`
-	Diagnostics           *diagnosticCapabilities `json:"diagnostics,omitempty"`
-	Diagnostic            map[string]any          `json:"diagnostic,omitempty"`
-	Report                map[string]any          `json:"report,omitempty"`
-	Restore               *RestoreProof           `json:"restore,omitempty"`
-	UpdateTransaction     string                  `json:"update_transaction,omitempty"`
-	UpdateCommitSupported bool                    `json:"update_commit_supported,omitempty"`
-	closeAccepted         bool                    // internal admission result; never serialized
+	DiagnosticReportJobID     string                  `json:"diagnostic_report_job_id,omitempty"`
+	DiagnosticReportAvailable bool                    `json:"diagnostic_report_available,omitempty"`
+	DiagnosticWarning         map[string]any          `json:"diagnostic_warning,omitempty"`
+	Ping                      map[string]any          `json:"ping,omitempty"`
+	Diagnostics               *diagnosticCapabilities `json:"diagnostics,omitempty"`
+	Diagnostic                map[string]any          `json:"diagnostic,omitempty"`
+	Report                    map[string]any          `json:"report,omitempty"`
+	Restore                   *RestoreProof           `json:"restore,omitempty"`
+	UpdateTransaction         string                  `json:"update_transaction,omitempty"`
+	UpdateCommitSupported     bool                    `json:"update_commit_supported,omitempty"`
+	closeAccepted             bool                    // internal admission result; never serialized
 
 	SessionBoundStats   bool                   `json:"session_bound_stats,omitempty"`
 	DaemonSessionGuards bool                   `json:"daemon_session_guards,omitempty"`
@@ -607,13 +609,21 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		answer = s.dispatch(ctx, r)
 	}
 	closeAccepted := answer.closeAccepted
-	if r.Command == "hello" && answer.Error == "" && s.diagnostics != nil && !s.foreground && supportedDiagnosticStatus(answer.Status) && s.diagnostics.owner(c) {
-		answer.Diagnostics = &diagnosticCapabilities{1, []string{"dns_series"}}
-		if s.diagnostics.bindProbe != nil {
-			answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "quick")
+	if r.Command == "hello" && answer.Error == "" && s.diagnostics != nil && !s.foreground && s.diagnostics.owner(c) {
+		s.diagnostics.mu.Lock()
+		answer.DiagnosticReportAvailable = s.diagnostics.last != nil
+		if answer.DiagnosticReportAvailable {
+			answer.DiagnosticReportJobID = s.diagnostics.last.id
 		}
-		if _, ok := s.engine.(diagnosticProbeProvider); ok {
-			answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "ping")
+		s.diagnostics.mu.Unlock()
+		if supportedDiagnosticStatus(answer.Status) {
+			answer.Diagnostics = &diagnosticCapabilities{1, []string{"dns_series"}}
+			if s.diagnostics.bindProbe != nil {
+				answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "quick")
+			}
+			if _, ok := s.engine.(diagnosticProbeProvider); ok {
+				answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "ping")
+			}
 		}
 	}
 	s.writeResponse(c, answer)

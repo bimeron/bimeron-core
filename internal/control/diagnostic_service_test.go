@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -60,7 +61,7 @@ func TestDiagnosticOwnerWireLifecycle(t *testing.T) {
 	if call("diagnostic_sample", sample).Error != "invalid_sample" {
 		t.Fatal("duplicate accepted")
 	}
-	if r := call("diagnostic_report", nil); len(r.Report["entries"].([]any)) != 1 {
+	if r := call("diagnostic_report", map[string]any{"job_id": id}); len(r.Report["entries"].([]any)) != 1 {
 		t.Fatal(r)
 	}
 	owner = false
@@ -256,5 +257,40 @@ func TestDiagnosticPingDropsChangedBinding(t *testing.T) {
 	close(e.finish)
 	if got := <-done; got.Error != "stale_binding" || got.Ping != nil {
 		t.Fatal(got)
+	}
+}
+
+func TestDiagnosticInterruptedJobPreservesLastReport(t *testing.T) {
+	s, e := guardServer()
+	s.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+	path := filepath.Join(t.TempDir(), "owner.json")
+	if err := s.SetDiagnosticStore(path); err != nil {
+		t.Fatal(err)
+	}
+	last := diagnosticJob{id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", phase: "completed", revision: 9}
+	active := diagnosticJob{id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", phase: "running", instance: "prior", revision: 2}
+	for _, j := range []*diagnosticJob{&last, &active} {
+		if err := s.diagnostics.save(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restarted := NewServer(e)
+	restarted.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+	for range 2 {
+		if err := restarted.SetDiagnosticStore(path); err != nil {
+			t.Fatal(err)
+		}
+		if restarted.diagnostics.job.phase != "interrupted" || restarted.diagnostics.last.id != last.id {
+			t.Fatal("lost completed report")
+		}
+		hello := daemonWire(t, restarted, `{"command":"hello","version":1,"id":"hello"}`)
+		var answer Response
+		if json.Unmarshal(hello, &answer) != nil || answer.DiagnosticReportJobID != last.id || !answer.DiagnosticReportAvailable || answer.Diagnostics != nil {
+			t.Fatal(string(hello))
+		}
+		line := fmt.Sprintf(`{"command":"diagnostic_report","version":1,"id":"read","instance":%q}`, restarted.instance)
+		if json.Unmarshal(daemonWire(t, restarted, line), &answer) != nil || answer.Report["job_id"] != last.id {
+			t.Fatal(answer)
+		}
 	}
 }

@@ -161,6 +161,9 @@ func (j *diagnosticJob) changed(s *Server, now time.Time) {
 			j.series.Finished = now
 		}
 	}
+	if j.phase != "running" && j.step != "report_store_failed" {
+		s.diagnostics.last = j
+	}
 	s.record(core.Event{Time: now, State: s.engine.Status().State, Code: "diagnostic_changed"})
 }
 
@@ -282,6 +285,9 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 	}
 	if r.Command == "diagnostic_snapshot" && r.JobID == "" && (j == nil || j.phase != "running") && d.warningSession != "" && supportedDiagnosticStatus(a.Status) && a.Status.Session.ID == d.warningSession && a.Status.Attempt == d.warningAttempt && now.Sub(d.warningAt) < time.Minute {
 		a.DiagnosticWarning = map[string]any{"instance": s.instance, "session": d.warningSession, "attempt": d.warningAttempt, "observed_at": d.warningAt.UTC(), "code": "bind_10055_confirmed"}
+	}
+	if r.Command == "diagnostic_report" && r.JobID == "" {
+		j = d.last
 	}
 	if j == nil {
 		if r.Command == "diagnostic_snapshot" && r.JobID == "" {

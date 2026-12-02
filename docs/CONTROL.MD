@@ -645,3 +645,11 @@ a held session, cleanup and release failures, guarded `reconnect_now` and
 `start` admission, early Windows arming and detach through a stub WFP API, and
 the early Linux nftables guard. Real-network validation on Windows and Linux
 remains a release gate.
+
+## Windows packet VPN diagnostics
+
+When an authenticated service-owner client has an active packet VPN, hello advertises the supported diagnostic operations. The v1 diagnostic contract and catalogue are in [Windows VPN diagnostics](windows-vpn-diagnostics-draft.md). Legacy stats, session controls, foreground profiles and readiness retain their existing commands.
+
+An owner can retrieve a completed report after disconnecting. When a report exists, hello includes `diagnostic_report_available` and `diagnostic_report_job_id`. Request `diagnostic_report` with the current service instance and no job ID for the last terminal report. Supply the snapshot's job ID for the current or interrupted operation. If a service restart interrupts a newer operation, the previous completed report remains accessible. Read successive pages using the returned job ID and cursor. A changed revision requires restarting pagination.
+
+A `diagnostic_changed` event requests a fresh snapshot. A snapshot may include `diagnostic_warning` with its instance, session, attempt, observed_at and code. The service considers two recent runtime DNS failures from the same binding before confirming a local allocation failure with fresh UDP binds. Port inventory runs only on a confirmed allocation failure during an explicit check.
