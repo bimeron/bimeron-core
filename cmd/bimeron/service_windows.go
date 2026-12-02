@@ -88,7 +88,7 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 			storeErr = server.ConfigureServiceDiagnostics(ctx, control.ServiceDiagnosticsConfig{
 				Owner:          func(c net.Conn) bool { sid, err := restoreCaller(c); return err == nil && sid == h.owner },
 				WindowsVersion: fmt.Sprintf("%d.%d.%d", osVersion.MajorVersion, osVersion.MinorVersion, osVersion.BuildNumber),
-				Store:          path, Bind: windowsnet.ProbeTunnelUDPAllocation, PortOwner: windowsnet.InspectDiagnosticPortOwner, VirtualDNS: windowsnet.ProbeVirtualDNS,
+				Store:          path, Bind: windowsnet.ProbeTunnelUDPAllocation, PortOwner: windowsnet.InspectDiagnosticPortOwner, RestartMSI: windowsnet.RestartDiagnosticMSI, VirtualDNS: windowsnet.ProbeVirtualDNS,
 			})
 		}
 		if storeErr != nil && log != nil {

@@ -83,6 +83,12 @@ if ($null -ne $svc -and $svc.State -eq 'Running') {
    $verifyChild=Get-CimInstance Win32_Process -Filter ("ProcessId="+[uint32]$child.ProcessId)
    if($signed -and $verifyChild.CreationDate -eq $child.CreationDate -and $verify.State -eq 'Running' -and $verify.ProcessId -eq $svc.ProcessId){
     $evidence.port_owner='msi_child_observed'
+    $evidence.service_pid=[uint32]$svc.ProcessId
+    $evidence.service_created_utc=$svcProcess.CreationDate.ToUniversalTime().ToString('o')
+    if($evidence.ContainsKey('dynamic_count')){
+     $first=$evidence.dynamic_first;$end=$first+$evidence.dynamic_count
+     $evidence.msi_dynamic_ports=@($rows|Where-Object {$_.OwningProcess -eq $child.ProcessId -and $_.LocalPort -ge $first -and $_.LocalPort -lt $end}|Select-Object -ExpandProperty LocalPort -Unique).Count
+    }
     $evidence.child_pid=[uint32]$child.ProcessId
     $evidence.child_created_utc=$child.CreationDate.ToUniversalTime().ToString('o')
     $evidence.msi_unique_ports=@($rows|Where-Object OwningProcess -eq $child.ProcessId|Select-Object -ExpandProperty LocalPort -Unique).Count
@@ -98,14 +104,17 @@ $evidence|ConvertTo-Json -Compress
 		return facts
 	}
 	var observation struct {
-		Total    int       `json:"udp_wildcard_count"`
-		First    *int      `json:"dynamic_first"`
-		Count    *int      `json:"dynamic_count"`
-		Excluded *int      `json:"excluded_count"`
-		PID      uint32    `json:"child_pid"`
-		Created  time.Time `json:"child_created_utc"`
-		Owner    string    `json:"port_owner"`
-		Ports    int       `json:"msi_unique_ports"`
+		ServicePID     uint32    `json:"service_pid"`
+		ServiceCreated time.Time `json:"service_created_utc"`
+		DynamicPorts   *int      `json:"msi_dynamic_ports"`
+		Total          int       `json:"udp_wildcard_count"`
+		First          *int      `json:"dynamic_first"`
+		Count          *int      `json:"dynamic_count"`
+		Excluded       *int      `json:"excluded_count"`
+		PID            uint32    `json:"child_pid"`
+		Created        time.Time `json:"child_created_utc"`
+		Owner          string    `json:"port_owner"`
+		Ports          int       `json:"msi_unique_ports"`
 	}
 	if json.Unmarshal(bytes, &observation) != nil {
 		return facts
@@ -119,6 +128,11 @@ $evidence|ConvertTo-Json -Compress
 		}
 	}
 	if observation.Owner == "msi_child_observed" {
+		facts["service_pid"] = strconv.FormatUint(uint64(observation.ServicePID), 10)
+		facts["service_created_utc"] = observation.ServiceCreated.UTC().Format(time.RFC3339Nano)
+		if observation.DynamicPorts != nil {
+			facts["msi_dynamic_ports"] = strconv.Itoa(*observation.DynamicPorts)
+		}
 		facts["child_pid"] = strconv.FormatUint(uint64(observation.PID), 10)
 		facts["child_created_utc"] = observation.Created.UTC().Format(time.RFC3339Nano)
 		facts["port_owner"] = observation.Owner

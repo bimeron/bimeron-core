@@ -407,3 +407,57 @@ func TestDiagnosticDispatchEligibility(t *testing.T) {
 		})
 	}
 }
+func TestDiagnosticRepairVerificationNeedsPortRelease(t *testing.T) {
+	for _, after := range []string{"150", "5"} {
+		s, e := guardServer()
+		e.state = core.Connected
+		e.info = &core.SessionInfo{ID: "x", Mode: "vpn", Active: true}
+		ctx, cancel := context.WithCancel(context.Background())
+		binds, owners := 0, 0
+		cfg := ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }, Store: filepath.Join(t.TempDir(), "report"), Bind: func() string {
+			binds++
+			if binds == 1 {
+				return "bind_10055_confirmed"
+			}
+			return "bind_available"
+		}, PortOwner: func(context.Context) map[string]string {
+			owners++
+			ports := "150"
+			if owners == 2 {
+				ports = after
+			}
+			return map[string]string{"port_owner": "msi_child_observed", "msi_unique_ports": ports}
+		}, RestartMSI: func(_ context.Context, _ map[string]string, bound func() bool, checkpoint func() error) string {
+			if !bound() || checkpoint() != nil {
+				t.Fatal("checkpoint")
+			}
+			return "service_running"
+		}}
+		if err := s.ConfigureServiceDiagnostics(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		j := &diagnosticJob{id: "0123456789abcdef0123456789abcdef", session: "x", phase: "running", kind: "repair", cancelProbe: cancel, series: dnsSeries{Start: time.Now()}}
+		j.series.Slots[0] = dnsSlot{Issued: true, Outcome: "timeout", CatalogueID: "dns-a-01"}
+		s.diagnostics.job = j
+		s.diagnostics.checkProfile(ctx, s, j)
+		if after == "5" {
+			if j.step != "verifying_dns_series" || !j.series.Slots[0].Issued || j.series.Slots[0].Outcome != "" || j.facts["released_ports"] != "145" {
+				t.Fatal(j.snapshot())
+			}
+		} else if j.step != "repair_incomplete" {
+			t.Fatal(j.snapshot())
+		}
+		cancel()
+	}
+}
+func TestDiagnosticRejectsUnreadableArchive(t *testing.T) {
+	for _, data := range [][]byte{[]byte("{"), []byte("{\"Version\":2}"), make([]byte, 65537)} {
+		path := filepath.Join(t.TempDir(), "report")
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readDiagnosticRecord(path); err == nil {
+			t.Fatal("invalid report accepted")
+		}
+	}
+}

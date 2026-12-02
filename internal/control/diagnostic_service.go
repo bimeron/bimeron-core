@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -18,7 +19,10 @@ type diagnosticCapabilities struct {
 	Actions []string `json:"actions"`
 }
 
+type msiRestartFunc func(context.Context, map[string]string, func() bool, func() error) string
+
 type diagnosticService struct {
+	restartMSI      msiRestartFunc
 	windowsVersion  string
 	virtualDNS      func(context.Context, string) map[string]string
 	lastObservation time.Time
@@ -51,6 +55,7 @@ type diagnosticJob struct {
 }
 
 type ServiceDiagnosticsConfig struct {
+	RestartMSI            msiRestartFunc
 	Owner                 func(net.Conn) bool
 	WindowsVersion, Store string
 	Bind                  func() string
@@ -64,7 +69,7 @@ func (s *Server) ConfigureServiceDiagnostics(ctx context.Context, c ServiceDiagn
 	if c.Owner == nil {
 		return fmt.Errorf("missing diagnostic control owner")
 	}
-	d := &diagnosticService{owner: c.Owner, lifetime: ctx, history: make(map[string]*diagnosticJob), windowsVersion: c.WindowsVersion, bindProbe: c.Bind, portOwner: c.PortOwner, virtualDNS: c.VirtualDNS}
+	d := &diagnosticService{restartMSI: c.RestartMSI, owner: c.Owner, lifetime: ctx, history: make(map[string]*diagnosticJob), windowsVersion: c.WindowsVersion, bindProbe: c.Bind, portOwner: c.PortOwner, virtualDNS: c.VirtualDNS}
 	if c.Store != "" {
 		if err := d.loadStore(c.Store); err != nil {
 			return err
@@ -103,14 +108,20 @@ func (j *diagnosticJob) snapshot() map[string]any {
 			continue
 		}
 		if slot.Issued && j.phase == "running" {
-			m["slot"] = map[string]any{"slot_id": fmt.Sprintf("s%d", i+1), "catalogue_id": fmt.Sprintf("dns-a-%02d", i+1), "record_type": "A", "deadline": j.series.deadline(i).UTC()}
+			catalogueID := fmt.Sprintf("dns-a-%02d", i+1)
+			if j.facts["pre_repair_catalogue_id"] == catalogueID {
+				catalogueID = fmt.Sprintf("dns-a-%02d", i+1+seriesSlots)
+			}
+			m["slot"] = map[string]any{"slot_id": fmt.Sprintf("s%d", i+1), "catalogue_id": catalogueID, "record_type": "A", "deadline": j.series.deadline(i).UTC()}
 		}
 	}
 	m["completed_slots"] = count
 	m["outcomes"] = outcomes
 	if j.kind == "quick" || j.kind == "repair" {
 		m["facts"] = j.facts
-		m["total_slots"] = 1
+		if j.facts["followup"] != "dns_series" {
+			m["total_slots"] = 1
+		}
 	}
 	return m
 }
@@ -128,7 +139,7 @@ func (d *diagnosticService) advance(s *Server, st core.Status, now time.Time) {
 		j.phase, j.step = "interrupted", "profile_changed"
 		j.series.Finished = now
 	} else {
-		if j.kind == "quick" || j.kind == "repair" {
+		if (j.kind == "quick" || j.kind == "repair") && j.facts["followup"] != "dns_series" {
 			if j.series.Slots[0].Outcome == "" && !now.Before(j.series.deadline(0)) {
 				j.series.Slots[0].Outcome = "missed"
 			}
@@ -357,6 +368,10 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 				a.Error = "slot_expired"
 				return a
 			}
+			if j.facts["pre_repair_catalogue_id"] != "" && r.CatalogueID == j.facts["pre_repair_catalogue_id"] {
+				a.Error = "invalid_sample"
+				return a
+			}
 			if j.phase != "running" || !j.series.submit(i, now, r.CatalogueID, r.RecordType, r.Outcome, r.Reason, r.ElapsedMS) {
 				a.Error = "invalid_sample"
 				return a
@@ -504,6 +519,38 @@ func (d *diagnosticService) checkProfile(ctx context.Context, s *Server, j *diag
 			}
 		}
 	}
+	disposition := msiRecipeDisposition(facts)
+	if j.kind == "repair" && disposition == "skipped_hardware_recovery_unverified" && d.restartMSI != nil {
+		eligible := func() bool {
+			st := s.engine.Status()
+			return ctx.Err() == nil && supportedDiagnosticStatus(st) && st.Session.ID == j.session && st.Attempt == j.attempt
+		}
+		checkpoint := func() error {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.store == "" || d.job != j || j.phase != "running" || !eligible() {
+				return fmt.Errorf("repair unavailable")
+			}
+			j.step = "msi_restart_pending"
+			j.changed(s, s.now())
+			if j.phase != "running" {
+				return fmt.Errorf("checkpoint unavailable")
+			}
+			return nil
+		}
+		disposition = d.restartMSI(ctx, facts, eligible, checkpoint)
+		if disposition == "service_running" {
+			facts["post_restart_bind"] = d.bindProbe()
+			if d.portOwner != nil {
+				after := d.portOwner(ctx)
+				beforePorts, e1 := strconv.Atoi(facts["msi_unique_ports"])
+				afterPorts, e2 := strconv.Atoi(after["msi_unique_ports"])
+				if e1 == nil && e2 == nil && after["port_owner"] == "msi_child_observed" && beforePorts > afterPorts && afterPorts >= 0 {
+					facts["released_ports"] = strconv.Itoa(beforePorts - afterPorts)
+				}
+			}
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.job != j || j.phase != "running" {
@@ -522,10 +569,23 @@ func (d *diagnosticService) checkProfile(ctx context.Context, s *Server, j *diag
 		// No hardware configuration has completed MSI restart/recovery
 		// qualification. This recipe records the exact unmet precondition.
 		j.facts["remaining_symptom"] = j.step
-		j.facts["msi_restart"] = msiRecipeDisposition(facts)
+		j.facts["msi_restart"] = disposition
 		j.facts["dns_policy"] = "existing_profile_fallback"
 		j.facts["system_action"] = "none"
-		if j.phase != "partial" {
+		if disposition == "service_running" && facts["post_restart_bind"] == "bind_available" && facts["released_ports"] != "" {
+			facts["system_action"] = "msi_service_restart"
+			facts["followup"] = "dns_series"
+			facts["pre_repair_catalogue_id"] = j.series.Slots[0].CatalogueID
+			j.series = dnsSeries{Start: now}
+			j.series.next(now)
+			j.phase, j.step = "running", "verifying_dns_series"
+			j.changed(s, now)
+			return
+		}
+		if disposition == "service_running" || disposition == "service_stop_failed" || disposition == "service_start_failed" || disposition == "service_recovery_unconfirmed" || disposition == "service_stop_unconfirmed" {
+			j.facts["system_action"] = "msi_service_restart_attempted"
+			j.phase, j.step = "failed", "repair_incomplete"
+		} else if j.phase != "partial" {
 			j.phase, j.step = "completed", "no_applicable_repair"
 		}
 	}
