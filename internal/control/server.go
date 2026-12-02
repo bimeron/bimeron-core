@@ -619,7 +619,7 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		if supportedDiagnosticStatus(answer.Status) {
 			answer.Diagnostics = &diagnosticCapabilities{1, []string{"dns_series"}}
 			if s.diagnostics.bindProbe != nil {
-				answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "quick")
+				answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "quick", "repair")
 			}
 			if _, ok := s.engine.(diagnosticProbeProvider); ok {
 				answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "ping")

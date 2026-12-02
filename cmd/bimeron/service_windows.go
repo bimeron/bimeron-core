@@ -82,19 +82,20 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	engine := core.New(core.Options{ResidualProtection: true, UpdateHold: hold})
 	server := control.NewServer(engine)
 	if h.listen == nil {
-		if path, err := serviceDiagnosticStore(h.owner); err == nil {
-			server.EnableServiceDiagnostics(ctx, func(c net.Conn) bool {
-				sid, err := restoreCaller(c)
-				return err == nil && sid == h.owner
+		path, storeErr := serviceDiagnosticStore(h.owner)
+		if storeErr == nil {
+			osVersion := windows.RtlGetVersion()
+			storeErr = server.ConfigureServiceDiagnostics(ctx, control.ServiceDiagnosticsConfig{
+				Owner:          func(c net.Conn) bool { sid, err := restoreCaller(c); return err == nil && sid == h.owner },
+				WindowsVersion: fmt.Sprintf("%d.%d.%d", osVersion.MajorVersion, osVersion.MinorVersion, osVersion.BuildNumber),
+				Store:          path, Bind: windowsnet.ProbeTunnelUDPAllocation, PortOwner: windowsnet.InspectDiagnosticPortOwner, VirtualDNS: windowsnet.ProbeVirtualDNS,
 			})
-			if err = server.SetDiagnosticStore(path); err != nil {
-				server.DisableServiceDiagnostics()
-			} else {
-				server.SetDiagnosticBindProbe(windowsnet.ProbeTunnelUDPAllocation, windowsnet.InspectDiagnosticPortOwner)
-				server.SetVirtualDNSProbe(windowsnet.ProbeVirtualDNS)
-			}
+		}
+		if storeErr != nil && log != nil {
+			log.Warning(1, "diagnostic_store_unavailable")
 		}
 	}
+
 	if hold != nil && guardedRestoreTargetBuild == "1" {
 		wireRestoreService(server, engine, h.owner, hold)
 	}

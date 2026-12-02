@@ -19,6 +19,7 @@ type diagnosticCapabilities struct {
 }
 
 type diagnosticService struct {
+	windowsVersion  string
 	virtualDNS      func(context.Context, string) map[string]string
 	lastObservation time.Time
 	signalAt        time.Time
@@ -39,6 +40,7 @@ type diagnosticService struct {
 	history         map[string]*diagnosticJob
 }
 type diagnosticJob struct {
+	windowsVersion                                string
 	profileID                                     string
 	build                                         core.BuildDetails
 	facts                                         map[string]string
@@ -48,15 +50,28 @@ type diagnosticJob struct {
 	series                                        dnsSeries
 }
 
-func (s *Server) EnableServiceDiagnostics(ctx context.Context, owner func(net.Conn) bool) {
-	s.diagnostics = &diagnosticService{owner: owner, lifetime: ctx, history: make(map[string]*diagnosticJob)}
+type ServiceDiagnosticsConfig struct {
+	Owner                 func(net.Conn) bool
+	WindowsVersion, Store string
+	Bind                  func() string
+	PortOwner             func(context.Context) map[string]string
+	VirtualDNS            func(context.Context, string) map[string]string
 }
 
-func (s *Server) DisableServiceDiagnostics() { s.diagnostics = nil }
-
-func (s *Server) SetDiagnosticBindProbe(probe func() string, owner func(context.Context) map[string]string) {
-	s.diagnostics.bindProbe = probe
-	s.diagnostics.portOwner = owner
+// ConfigureServiceDiagnostics installs only the optional dispatcher. Failure to
+// read its private state leaves existing VPN commands available.
+func (s *Server) ConfigureServiceDiagnostics(ctx context.Context, c ServiceDiagnosticsConfig) error {
+	if c.Owner == nil {
+		return fmt.Errorf("missing diagnostic control owner")
+	}
+	d := &diagnosticService{owner: c.Owner, lifetime: ctx, history: make(map[string]*diagnosticJob), windowsVersion: c.WindowsVersion, bindProbe: c.Bind, portOwner: c.PortOwner, virtualDNS: c.VirtualDNS}
+	if c.Store != "" {
+		if err := d.loadStore(c.Store); err != nil {
+			return err
+		}
+	}
+	s.diagnostics = d
+	return nil
 }
 
 func supportedDiagnosticStatus(st core.Status) bool {
@@ -259,7 +274,7 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			a.Diagnostic = old.snapshot()
 			return a
 		}
-		if r.Kind != "dns_series" && !((r.Kind == "quick") && d.bindProbe != nil) {
+		if r.Kind != "dns_series" && !((r.Kind == "quick" || r.Kind == "repair") && d.bindProbe != nil) {
 			a.Error = "unsupported_action"
 			return a
 		}
@@ -277,7 +292,7 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			a.Error = "unavailable"
 			return a
 		}
-		j = &diagnosticJob{build: s.build(), profileID: a.Status.Session.ProfileID, id: hex.EncodeToString(id[:]), instance: s.instance, session: r.Session, attempt: *r.Attempt, kind: r.Kind, key: r.RetryKey, phase: "running", step: r.Kind, series: dnsSeries{Start: now}}
+		j = &diagnosticJob{windowsVersion: d.windowsVersion, build: s.build(), profileID: a.Status.Session.ProfileID, id: hex.EncodeToString(id[:]), instance: s.instance, session: r.Session, attempt: *r.Attempt, kind: r.Kind, key: r.RetryKey, phase: "running", step: r.Kind, series: dnsSeries{Start: now}}
 		d.job = j
 		d.history[j.key] = j
 		d.advance(s, a.Status, now)
@@ -368,7 +383,10 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			if v.Outcome == "" {
 				continue
 			}
-			entry := map[string]any{"slot": i + 1, "code": v.Outcome, "late": v.Late}
+			entry := map[string]any{"slot": i + 1, "code": v.Outcome, "late": v.Late, "record_type": "A", "source": "windows_user_resolver", "scheduled_at": j.series.deadline(i).Add(-slotTimeout).UTC(), "deadline": j.series.deadline(i).UTC()}
+			if !v.Received.IsZero() {
+				entry["received_at"] = v.Received
+			}
 			if v.CatalogueID != "" {
 				entry["catalogue_id"] = v.CatalogueID
 			}
@@ -400,6 +418,9 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 		a.Report["session"] = j.session
 		a.Report["attempt"] = j.attempt
 		a.Report["mode"] = "vpn"
+		if j.windowsVersion != "" {
+			a.Report["windows_version"] = j.windowsVersion
+		}
 		a.Report["step"] = j.step
 		a.Report["facts"] = j.facts
 		a.Report["outcomes"] = j.snapshot()["outcomes"]
@@ -497,8 +518,29 @@ func (d *diagnosticService) checkProfile(ctx context.Context, s *Server, j *diag
 	j.cancelProbe()
 	j.facts = facts
 	j.phase, j.step = classifyDiagnostic(j.kind, j.series.Slots[0].Outcome, facts)
+	if j.kind == "repair" {
+		// No hardware configuration has completed MSI restart/recovery
+		// qualification. This recipe records the exact unmet precondition.
+		j.facts["remaining_symptom"] = j.step
+		j.facts["msi_restart"] = msiRecipeDisposition(facts)
+		j.facts["dns_policy"] = "existing_profile_fallback"
+		j.facts["system_action"] = "none"
+		if j.phase != "partial" {
+			j.phase, j.step = "completed", "no_applicable_repair"
+		}
+	}
 	j.series.Finished = now
 	j.changed(s, now)
+}
+
+func msiRecipeDisposition(facts map[string]string) string {
+	if facts["udp_bind"] != "bind_10055_confirmed" {
+		return "skipped_bind_unconfirmed"
+	}
+	if facts["port_owner"] != "msi_child_observed" || facts["msi_unique_ports"] == "0" || facts["msi_unique_ports"] == "" {
+		return "skipped_owner_unconfirmed"
+	}
+	return "skipped_hardware_recovery_unverified"
 }
 
 func classifyDiagnostic(kind, first string, facts map[string]string) (string, string) {
@@ -562,8 +604,4 @@ func (d *diagnosticService) observe(s *Server, event core.Event) {
 	} else {
 		d.warningSession = ""
 	}
-}
-
-func (s *Server) SetVirtualDNSProbe(probe func(context.Context, string) map[string]string) {
-	s.diagnostics.virtualDNS = probe
 }

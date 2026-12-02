@@ -14,6 +14,7 @@ const (
 )
 
 type dnsSlot struct {
+	Received    time.Time
 	Issued      bool
 	Outcome     string
 	Late        bool
@@ -32,6 +33,7 @@ func (s *dnsSeries) submit(index int, now time.Time, catalogueID, recordType, ou
 	}
 	slot := &s.Slots[index]
 	slot.CatalogueID, slot.Reason = catalogueID, reason
+	slot.Received = now.UTC()
 	if elapsedMS != nil {
 		value := *elapsedMS
 		slot.ElapsedMS = &value

@@ -20,7 +20,7 @@ func TestDiagnosticOwnerWireLifecycle(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	owner := true
-	s.EnableServiceDiagnostics(ctx, func(net.Conn) bool { return owner })
+	s.ConfigureServiceDiagnostics(ctx, ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return owner }})
 	call := func(cmd string, fields map[string]any) Response {
 		t.Helper()
 		if fields == nil {
@@ -105,8 +105,8 @@ func TestDiagnosticReloadInterruptsOnlyActiveJob(t *testing.T) {
 	path := filepath.Join(dir, "owner.json")
 	for _, phase := range []string{"running", "completed"} {
 		s, _ := guardServer()
-		s.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
-		if err := s.SetDiagnosticStore(path); err != nil {
+		s.ConfigureServiceDiagnostics(context.Background(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }})
+		if err := s.diagnostics.loadStore(path); err != nil {
 			t.Fatal(err)
 		}
 		j := &diagnosticJob{id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", instance: "old", kind: "dns_series", session: "session", phase: phase, revision: 8, series: dnsSeries{Start: time.Now()}}
@@ -114,8 +114,8 @@ func TestDiagnosticReloadInterruptsOnlyActiveJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		next, _ := guardServer()
-		next.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
-		if err := next.SetDiagnosticStore(path); err != nil {
+		next.ConfigureServiceDiagnostics(context.Background(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }})
+		if err := next.diagnostics.loadStore(path); err != nil {
 			t.Fatal(err)
 		}
 		got := next.diagnostics.job
@@ -131,9 +131,9 @@ func TestDiagnosticConfirmedWarningRequiresCurrentSession(t *testing.T) {
 	e.info = &core.SessionInfo{ID: "current", Mode: "vpn", Active: true}
 	now := time.Now()
 	s.clock = func() time.Time { return now }
-	s.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+	s.ConfigureServiceDiagnostics(context.Background(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }})
 	probes := 0
-	s.SetDiagnosticBindProbe(func() string { probes++; return "bind_10055_confirmed" }, nil)
+	s.diagnostics.bindProbe = func() string { probes++; return "bind_10055_confirmed" }
 	ev := core.Event{Code: "dns_failed", DiagnosticSession: "old", State: core.Connected, Time: now}
 	s.diagnostics.observe(s, ev)
 	if probes != 0 || s.diagnostics.warningSession != "" {
@@ -241,7 +241,7 @@ func TestDiagnosticPingDropsChangedBinding(t *testing.T) {
 	base.info = &core.SessionInfo{ID: "old", Mode: "vpn", Active: true}
 	e := &diagnosticPingEngine{base, make(chan struct{}), make(chan struct{})}
 	s := NewServer(e)
-	s.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+	s.ConfigureServiceDiagnostics(context.Background(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }})
 	zero := 0
 	r := diagnosticFrame{Session: "old", Attempt: &zero}
 	response := Response{Status: e.Status()}
@@ -262,9 +262,9 @@ func TestDiagnosticPingDropsChangedBinding(t *testing.T) {
 
 func TestDiagnosticInterruptedJobPreservesLastReport(t *testing.T) {
 	s, e := guardServer()
-	s.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+	s.ConfigureServiceDiagnostics(context.Background(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }})
 	path := filepath.Join(t.TempDir(), "owner.json")
-	if err := s.SetDiagnosticStore(path); err != nil {
+	if err := s.diagnostics.loadStore(path); err != nil {
 		t.Fatal(err)
 	}
 	last := diagnosticJob{id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", phase: "completed", revision: 9}
@@ -275,9 +275,9 @@ func TestDiagnosticInterruptedJobPreservesLastReport(t *testing.T) {
 		}
 	}
 	restarted := NewServer(e)
-	restarted.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+	restarted.ConfigureServiceDiagnostics(context.Background(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }})
 	for range 2 {
-		if err := restarted.SetDiagnosticStore(path); err != nil {
+		if err := restarted.diagnostics.loadStore(path); err != nil {
 			t.Fatal(err)
 		}
 		if restarted.diagnostics.job.phase != "interrupted" || restarted.diagnostics.last.id != last.id {
@@ -291,6 +291,75 @@ func TestDiagnosticInterruptedJobPreservesLastReport(t *testing.T) {
 		line := fmt.Sprintf(`{"command":"diagnostic_report","version":1,"id":"read","instance":%q}`, restarted.instance)
 		if json.Unmarshal(daemonWire(t, restarted, line), &answer) != nil || answer.Report["job_id"] != last.id {
 			t.Fatal(answer)
+		}
+	}
+}
+
+func TestDiagnosticFullIntervalThroughWire(t *testing.T) {
+	s, e := guardServer()
+	e.state = core.Connected
+	e.info = &core.SessionInfo{ID: "active", Mode: "vpn", Active: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	// No real-time scheduler in this test: the production snapshot path advances
+	// the operation against the same supplied clock.
+	cancel()
+	s.ConfigureServiceDiagnostics(ctx, ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }})
+	now := time.Now()
+	s.clock = func() time.Time { return now }
+	call := func(cmd string, body map[string]any) Response {
+		t.Helper()
+		if body == nil {
+			body = map[string]any{}
+		}
+		body["id"] = "test"
+		body["command"] = cmd
+		body["version"] = 1
+		body["instance"] = s.instance
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r Response
+		if err := json.Unmarshal(daemonWire(t, s, string(b)), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Error != "" {
+			t.Fatal(r.Error)
+		}
+		return r
+	}
+	first := call("diagnostic_start", map[string]any{"session": "active", "attempt": 0, "kind": "dns_series", "retry_key": "test-start"})
+	job := first.Diagnostic["job_id"]
+	for i := range seriesSlots {
+		snap := call("diagnostic_snapshot", map[string]any{"job_id": job})
+		slot := snap.Diagnostic["slot"].(map[string]any)
+		now = now.Add(time.Millisecond)
+		call("diagnostic_sample", map[string]any{"job_id": job, "slot_id": slot["slot_id"], "catalogue_id": slot["catalogue_id"], "record_type": "A", "outcome": "address", "elapsed_ms": 1})
+		if i < seriesSlots-1 {
+			now = now.Add(slotSpacing - time.Millisecond)
+		}
+	}
+	report := call("diagnostic_report", nil)
+	if report.Report["step"] != "interval_passed" || report.Report["elapsed_ms"] != float64(300001) || len(report.Report["entries"].([]any)) != 8 {
+		t.Fatal(report.Report)
+	}
+	second := call("diagnostic_report", map[string]any{"job_id": job, "cursor": report.Report["next_cursor"]})
+	if second.Report["next_cursor"] != nil || len(second.Report["entries"].([]any)) != 8 {
+		t.Fatal(second.Report)
+	}
+}
+
+func TestDiagnosticRepairReportsWhyItSkipped(t *testing.T) {
+	for _, tc := range []struct {
+		facts map[string]string
+		want  string
+	}{
+		{map[string]string{"udp_bind": "bind_available"}, "skipped_bind_unconfirmed"},
+		{map[string]string{"udp_bind": "bind_10055_confirmed", "port_owner": "unconfirmed"}, "skipped_owner_unconfirmed"},
+		{map[string]string{"udp_bind": "bind_10055_confirmed", "port_owner": "msi_child_observed", "msi_unique_ports": "1534"}, "skipped_hardware_recovery_unverified"},
+	} {
+		if got := msiRecipeDisposition(tc.facts); got != tc.want {
+			t.Fatal(got)
 		}
 	}
 }

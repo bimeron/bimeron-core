@@ -14,6 +14,7 @@ import (
 // The Windows service supplies a private directory under its protected install
 // root. The pathname never comes from a control request.
 type diagnosticRecord struct {
+	WindowsVersion                           string
 	ProfileID                                string
 	Build                                    core.BuildDetails
 	Facts                                    map[string]string
@@ -43,7 +44,7 @@ func (d *diagnosticService) save(j *diagnosticJob) error {
 	return nil
 }
 func (d *diagnosticService) writeRecord(j *diagnosticJob, target string) error {
-	r := diagnosticRecord{Build: j.build, ProfileID: j.profileID, Facts: j.facts, Version: 1, ID: j.id, Kind: j.kind, Session: j.session, Instance: j.instance, Phase: j.phase, Step: j.step, Attempt: j.attempt, Revision: j.revision, Series: j.series}
+	r := diagnosticRecord{WindowsVersion: j.windowsVersion, Build: j.build, ProfileID: j.profileID, Facts: j.facts, Version: 1, ID: j.id, Kind: j.kind, Session: j.session, Instance: j.instance, Phase: j.phase, Step: j.step, Attempt: j.attempt, Revision: j.revision, Series: j.series}
 	file, err := os.CreateTemp(filepath.Dir(d.store), ".diagnostic-*.tmp")
 	if err != nil {
 		return err
@@ -61,9 +62,8 @@ func (d *diagnosticService) writeRecord(j *diagnosticJob, target string) error {
 	}
 	return os.Rename(file.Name(), target)
 }
-func (s *Server) SetDiagnosticStore(path string) error {
-	d := s.diagnostics
-	if d == nil || !filepath.IsAbs(path) {
+func (d *diagnosticService) loadStore(path string) error {
+	if !filepath.IsAbs(path) {
 		return fmt.Errorf("invalid diagnostic store")
 	}
 	d.store = path
@@ -78,7 +78,13 @@ func (s *Server) SetDiagnosticStore(path string) error {
 		return err
 	}
 	if active == nil {
-		return nil
+		if last == nil || last.phase != "running" {
+			return nil
+		}
+		// Early v1 builds stored the active marker at the terminal-report path.
+		active = last
+		last = nil
+		d.last = nil
 	}
 	if active.phase == "interrupted" && last != nil && last.id != active.id {
 		d.job = active
@@ -121,6 +127,6 @@ func readDiagnosticRecord(path string) (*diagnosticJob, error) {
 	if json.Unmarshal(b, &r) != nil || r.Version != 1 || !restoreID(r.ID) || r.Revision < 1 {
 		return nil, fmt.Errorf("unsupported diagnostic record")
 	}
-	j := &diagnosticJob{build: r.Build, profileID: r.ProfileID, facts: r.Facts, id: r.ID, kind: r.Kind, session: r.Session, instance: r.Instance, phase: r.Phase, step: r.Step, attempt: r.Attempt, revision: r.Revision, series: r.Series}
+	j := &diagnosticJob{windowsVersion: r.WindowsVersion, build: r.Build, profileID: r.ProfileID, facts: r.Facts, id: r.ID, kind: r.Kind, session: r.Session, instance: r.Instance, phase: r.Phase, step: r.Step, attempt: r.Attempt, revision: r.Revision, series: r.Series}
 	return j, nil
 }
