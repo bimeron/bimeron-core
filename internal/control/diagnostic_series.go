@@ -1,6 +1,9 @@
 package control
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // A series is advanced by the job owner under its lock. Each slot describes
 // the first lookup only. Issuing a slot never extends its absolute deadline.
@@ -11,9 +14,46 @@ const (
 )
 
 type dnsSlot struct {
-	Issued  bool
-	Outcome string
-	Late    bool
+	Issued      bool
+	Outcome     string
+	Late        bool
+	CatalogueID string
+	Reason      string
+	ElapsedMS   *int
+}
+
+// submit validates the local probe's wire fields before changing slot state.
+func (s *dnsSeries) submit(index int, now time.Time, catalogueID, recordType, outcome, reason string, elapsedMS *int) bool {
+	if index < 0 || index >= seriesSlots || recordType != "A" {
+		return false
+	}
+	primary := fmt.Sprintf("dns-a-%02d", index+1)
+	reserve := fmt.Sprintf("dns-a-%02d", index+1+seriesSlots)
+	if catalogueID != primary && catalogueID != reserve {
+		return false
+	}
+	if outcome == "missed" {
+		if catalogueID != primary || elapsedMS != nil {
+			return false
+		}
+		switch reason {
+		case "all_cached", "cache_unknown", "pool_exhausted":
+		default:
+			return false
+		}
+	} else if reason != "" || elapsedMS == nil || *elapsedMS < 0 || int64(*elapsedMS) > slotTimeout.Milliseconds() {
+		return false
+	}
+	if !s.accept(index, now, outcome) {
+		return false
+	}
+	slot := &s.Slots[index]
+	slot.CatalogueID, slot.Reason = catalogueID, reason
+	if elapsedMS != nil {
+		value := *elapsedMS
+		slot.ElapsedMS = &value
+	}
+	return true
 }
 
 type dnsSeries struct {

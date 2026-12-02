@@ -5,6 +5,33 @@ import (
 	"time"
 )
 
+func TestDiagnosticSampleMustMatchIssuedPair(t *testing.T) {
+	s := dnsSeries{Start: time.Unix(100, 0)}
+	s.next(s.Start)
+	ms := 1
+	for _, id := range []string{"dns-a-02", "dns-a-18", "misis.ru"} {
+		if s.submit(0, s.Start, id, "A", "address", "", &ms) {
+			t.Fatal(id)
+		}
+	}
+	if s.submit(0, s.Start, "dns-a-17", "AAAA", "address", "", &ms) ||
+		s.submit(0, s.Start, "dns-a-01", "A", "missed", "all_cached", &ms) {
+		t.Fatal("accepted malformed lookup")
+	}
+	if !s.submit(0, s.Start, "dns-a-17", "A", "nodata", "", &ms) {
+		t.Fatal("reserve rejected")
+	}
+	ms = 9
+	if *s.Slots[0].ElapsedMS != 1 || s.Slots[0].CatalogueID != "dns-a-17" {
+		t.Fatal(s.Slots[0])
+	}
+	now := s.Start.Add(slotSpacing)
+	s.next(now)
+	if !s.submit(1, now, "dns-a-02", "A", "missed", "all_cached", nil) || s.Slots[1].Reason != "all_cached" {
+		t.Fatal(s.Slots[1])
+	}
+}
+
 func TestDiagnosticSeriesLastDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
