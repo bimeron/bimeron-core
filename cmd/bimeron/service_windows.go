@@ -81,10 +81,19 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	hold := h.holdRecord()
 	engine := core.New(core.Options{ResidualProtection: true, UpdateHold: hold})
 	server := control.NewServer(engine)
-	server.EnableServiceDiagnostics(ctx, func(c net.Conn) bool {
-		sid, err := restoreCaller(c)
-		return err == nil && sid == h.owner
-	})
+	if h.listen == nil {
+		if path, err := serviceDiagnosticStore(h.owner); err == nil {
+			server.EnableServiceDiagnostics(ctx, func(c net.Conn) bool {
+				sid, err := restoreCaller(c)
+				return err == nil && sid == h.owner
+			})
+			if err = server.SetDiagnosticStore(path); err != nil {
+				server.DisableServiceDiagnostics()
+			} else {
+				server.SetDiagnosticBindProbe(windowsnet.ProbeTunnelUDPAllocation)
+			}
+		}
+	}
 	if hold != nil && guardedRestoreTargetBuild == "1" {
 		wireRestoreService(server, engine, h.owner, hold)
 	}
@@ -196,6 +205,42 @@ func serviceInstallDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(root, "Bimeron Core"), nil
+}
+
+func serviceDiagnosticStore(owner string) (string, error) {
+	sid, err := windows.StringToSid(owner)
+	if err != nil {
+		return "", err
+	}
+	root, err := serviceInstallDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(root, "Diagnostics")
+	if err = os.Mkdir(path, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	data, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok || !info.IsDir() || data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return "", errors.New("unsafe diagnostic directory")
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return "", err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return "", err
+	}
+	err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(path, sid.String()+".json"), nil
 }
 
 // uninstallWindowsService removes the service and its artifacts. It also

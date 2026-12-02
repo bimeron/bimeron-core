@@ -605,6 +605,9 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	closeAccepted := answer.closeAccepted
 	if r.Command == "hello" && answer.Error == "" && s.diagnostics != nil && !s.foreground && supportedDiagnosticStatus(answer.Status) && s.diagnostics.owner(c) {
 		answer.Diagnostics = &diagnosticCapabilities{1, []string{"dns_series"}}
+		if s.diagnostics.bindProbe != nil {
+			answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "quick")
+		}
 		if _, ok := s.engine.(diagnosticProbeProvider); ok {
 			answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "ping")
 		}

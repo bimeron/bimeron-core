@@ -19,12 +19,14 @@ type diagnosticCapabilities struct {
 }
 
 type diagnosticService struct {
-	pingMu   sync.Mutex
-	mu       sync.Mutex
-	owner    func(net.Conn) bool
-	lifetime context.Context
-	job      *diagnosticJob
-	history  map[string]*diagnosticJob
+	bindProbe func() string
+	store     string
+	pingMu    sync.Mutex
+	mu        sync.Mutex
+	owner     func(net.Conn) bool
+	lifetime  context.Context
+	job       *diagnosticJob
+	history   map[string]*diagnosticJob
 }
 type diagnosticJob struct {
 	id, key, kind, session, instance, phase, step string
@@ -35,6 +37,10 @@ type diagnosticJob struct {
 func (s *Server) EnableServiceDiagnostics(ctx context.Context, owner func(net.Conn) bool) {
 	s.diagnostics = &diagnosticService{owner: owner, lifetime: ctx, history: make(map[string]*diagnosticJob)}
 }
+
+func (s *Server) DisableServiceDiagnostics() { s.diagnostics = nil }
+
+func (s *Server) SetDiagnosticBindProbe(probe func() string) { s.diagnostics.bindProbe = probe }
 
 func supportedDiagnosticStatus(st core.Status) bool {
 	return st.State == core.Connected && st.Session != nil && st.Session.Active && st.Session.Mode == "vpn" && st.Session.Backend != "ikev2"
@@ -70,6 +76,9 @@ func (j *diagnosticJob) snapshot() map[string]any {
 	}
 	m["completed_slots"] = count
 	m["outcomes"] = outcomes
+	if j.kind == "quick" {
+		m["total_slots"] = 1
+	}
 	return m
 }
 
@@ -83,6 +92,20 @@ func (d *diagnosticService) advance(s *Server, st core.Status, now time.Time) {
 		j.phase, j.step = "interrupted", "profile_changed"
 		j.series.Finished = now
 	} else {
+		if j.kind == "quick" && j.series.Slots[0].Outcome != "" {
+			first := j.series.Slots[0].Outcome
+			j.phase, j.step = "completed", d.bindProbe()
+			if j.step == "bind_inconclusive" || first == "missed" {
+				j.phase = "partial"
+			}
+			if j.step == "bind_available" && first != "address" && first != "missed" {
+				j.step = "dns_" + first
+				j.phase = "failed"
+			}
+			j.series.Finished = now
+			j.changed(s, now)
+			return
+		}
 		j.series.next(now)
 		if !j.series.Finished.IsZero() {
 			j.phase, j.step = "completed", "interval_passed"
@@ -110,6 +133,12 @@ func (d *diagnosticService) advance(s *Server, st core.Status, now time.Time) {
 
 func (j *diagnosticJob) changed(s *Server, now time.Time) {
 	j.revision++
+	if err := s.diagnostics.save(j); err != nil {
+		j.phase, j.step = "failed", "report_store_failed"
+		if j.series.Finished.IsZero() {
+			j.series.Finished = now
+		}
+	}
 	s.record(core.Event{Time: now, State: s.engine.Status().State, Code: "diagnostic_changed"})
 }
 
@@ -205,7 +234,7 @@ func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response
 			a.Diagnostic = old.snapshot()
 			return a
 		}
-		if r.Kind != "dns_series" {
+		if r.Kind != "dns_series" && !(r.Kind == "quick" && d.bindProbe != nil) {
 			a.Error = "unsupported_action"
 			return a
 		}

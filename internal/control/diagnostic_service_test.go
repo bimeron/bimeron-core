@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -88,10 +89,36 @@ func TestDiagnosticAddressIntervalRequiresEveryAddress(t *testing.T) {
 			}
 		}
 		d := diagnosticService{job: j}
+		s.diagnostics = &d
 		d.advance(s, e.Status(), now)
 		counts := j.snapshot()["outcomes"].(map[string]int)
 		if j.step != tc.step || (j.phase == "completed") != (tc.nodata == 0) || counts["address"] != 16-tc.nodata || counts["nodata"] != tc.nodata {
 			t.Fatal(j.step, j.phase, counts)
+		}
+	}
+}
+
+func TestDiagnosticReloadInterruptsOnlyActiveJob(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "owner.json")
+	for _, phase := range []string{"running", "completed"} {
+		s, _ := guardServer()
+		s.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+		if err := s.SetDiagnosticStore(path); err != nil {
+			t.Fatal(err)
+		}
+		j := &diagnosticJob{id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", instance: "old", kind: "dns_series", session: "session", phase: phase, revision: 8, series: dnsSeries{Start: time.Now()}}
+		if err := s.diagnostics.save(j); err != nil {
+			t.Fatal(err)
+		}
+		next, _ := guardServer()
+		next.EnableServiceDiagnostics(context.Background(), func(net.Conn) bool { return true })
+		if err := next.SetDiagnosticStore(path); err != nil {
+			t.Fatal(err)
+		}
+		got := next.diagnostics.job
+		if phase == "running" && (got.phase != "interrupted" || got.revision != 9) || phase == "completed" && got.phase != phase {
+			t.Fatal(got)
 		}
 	}
 }
