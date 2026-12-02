@@ -6,6 +6,8 @@ An issued slot carries an opaque slot ID, a catalogue ID shared by Core and Desk
 
 Ping always carries the measured generation and observation time. A successful measurement includes elapsed milliseconds. Timeout includes the attempted method and node. Unavailable omits the measurement. Report entries retain order across pages. The final page omits next_cursor. A stale cursor requires restarting the read from page one of the current report.
 
+Slot 16 opens at start + 300 seconds. Accept its first response strictly before start + 305 seconds. Finish as soon as every slot has a terminal outcome, including an early final response. If the last response is missing, finish when Core observes expiry at or after 305 seconds. A wake-up can delay that observation. Record the actual start, terminal timestamp and elapsed duration; keep the scheduled deadlines separately. Subsequent polls preserve the terminal timestamp.
+
 ## Availability and identity
 
 Only the Windows service dispatcher with a supported active packet VPN runtime advertises `diagnostics.version = 1` and an explicit action list on hello. Desktop refreshes capabilities on a binding change. An absent action is unavailable. Foreground, profile, readiness, proxy and Native IKEv2 endpoints retain their existing dispatch. Statistics continue through their own capability.

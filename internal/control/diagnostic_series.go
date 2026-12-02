@@ -17,8 +17,9 @@ type dnsSlot struct {
 }
 
 type dnsSeries struct {
-	Start time.Time
-	Slots [seriesSlots]dnsSlot
+	Start    time.Time
+	Slots    [seriesSlots]dnsSlot
+	Finished time.Time
 }
 
 func (s *dnsSeries) deadline(index int) time.Time {
@@ -28,6 +29,9 @@ func (s *dnsSeries) deadline(index int) time.Time {
 // next issues at most one slot. A suspended machine cannot catch up by
 // probing expired names when it wakes.
 func (s *dnsSeries) next(now time.Time) (int, bool) {
+	if !s.Finished.IsZero() {
+		return 0, false
+	}
 	for i := range s.Slots {
 		slot := &s.Slots[i]
 		deadline := s.deadline(i)
@@ -43,7 +47,20 @@ func (s *dnsSeries) next(now time.Time) (int, bool) {
 		slot.Issued = true
 		return i, true
 	}
+	s.finishIfComplete(now)
 	return 0, false
+}
+
+func (s *dnsSeries) finishIfComplete(now time.Time) {
+	if !s.Finished.IsZero() {
+		return
+	}
+	for _, slot := range s.Slots {
+		if slot.Outcome == "" {
+			return
+		}
+	}
+	s.Finished = now
 }
 
 func (s *dnsSeries) accept(index int, now time.Time, outcome string) bool {
@@ -66,11 +83,13 @@ func (s *dnsSeries) accept(index int, now time.Time, outcome string) bool {
 		if slot.Outcome == "missed" {
 			slot.Late = true
 		}
+		s.finishIfComplete(now)
 		return false
 	}
 	if slot.Outcome != "" {
 		return false
 	}
 	slot.Outcome = outcome
+	s.finishIfComplete(now)
 	return true
 }
