@@ -53,8 +53,6 @@ func TestDiagnosticExampleEnvelopes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			delete(input, "diagnostic")
-			delete(input, "diagnostics")
 			if !reflect.DeepEqual(input, output) {
 				t.Fatalf("v1 envelope differs after encoding: %s", encoded)
 			}

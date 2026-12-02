@@ -81,6 +81,10 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	hold := h.holdRecord()
 	engine := core.New(core.Options{ResidualProtection: true, UpdateHold: hold})
 	server := control.NewServer(engine)
+	server.EnableServiceDiagnostics(ctx, func(c net.Conn) bool {
+		sid, err := restoreCaller(c)
+		return err == nil && sid == h.owner
+	})
 	if hold != nil && guardedRestoreTargetBuild == "1" {
 		wireRestoreService(server, engine, h.owner, hold)
 	}

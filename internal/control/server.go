@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,10 +55,13 @@ type LoggedEvent struct {
 	Event    core.Event `json:"event"`
 }
 type Response struct {
-	Restore               *RestoreProof `json:"restore,omitempty"`
-	UpdateTransaction     string        `json:"update_transaction,omitempty"`
-	UpdateCommitSupported bool          `json:"update_commit_supported,omitempty"`
-	closeAccepted         bool          // internal admission result; never serialized
+	Diagnostics           *diagnosticCapabilities `json:"diagnostics,omitempty"`
+	Diagnostic            map[string]any          `json:"diagnostic,omitempty"`
+	Report                map[string]any          `json:"report,omitempty"`
+	Restore               *RestoreProof           `json:"restore,omitempty"`
+	UpdateTransaction     string                  `json:"update_transaction,omitempty"`
+	UpdateCommitSupported bool                    `json:"update_commit_supported,omitempty"`
+	closeAccepted         bool                    // internal admission result; never serialized
 
 	SessionBoundStats   bool                   `json:"session_bound_stats,omitempty"`
 	DaemonSessionGuards bool                   `json:"daemon_session_guards,omitempty"`
@@ -108,6 +112,7 @@ type statsSnapshotProvider interface {
 }
 
 type Server struct {
+	diagnostics           *diagnosticService
 	ikeGeneration         uint64
 	ikeDisabled           bool
 	ikeOwner              context.Context
@@ -563,6 +568,14 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	if !strictForegroundJSON(line) || (!s.foreground && !validDaemonGuardJSON(line)) {
 		return
 	}
+	var header struct {
+		Command string `json:"command"`
+	}
+	if s.diagnostics != nil && !s.foreground && json.Unmarshal(line, &header) == nil && strings.HasPrefix(header.Command, "diagnostic_") {
+		answer := s.diagnostics.request(s, c, line)
+		s.writeResponse(c, answer)
+		return
+	}
 	var r Request
 	decoder := json.NewDecoder(bytesReader(line))
 	decoder.DisallowUnknownFields()
@@ -589,19 +602,26 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		answer = s.dispatch(ctx, r)
 	}
 	closeAccepted := answer.closeAccepted
+	if r.Command == "hello" && answer.Error == "" && s.diagnostics != nil && !s.foreground && supportedDiagnosticStatus(answer.Status) && s.diagnostics.owner(c) {
+		answer.Diagnostics = &diagnosticCapabilities{1, []string{"dns_series"}}
+	}
+	s.writeResponse(c, answer)
+	if ((r.Command == "shutdown" && answer.Error == "") || closeAccepted) && s.shutdown != nil {
+		s.shutdown()
+	}
+}
+
+func (s *Server) writeResponse(c net.Conn, answer Response) {
 	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	answer.Owner = s.owner
 	answer.Installation = s.installation
 	answer.Endpoint = s.endpoint
 	encoded, encodeErr := json.Marshal(answer)
 	if encodeErr != nil || len(encoded)+1 > 256*1024 {
-		answer = Response{Installation: s.installation, ID: r.ID, Version: Version, Instance: s.instance, Owner: s.owner, Endpoint: s.endpoint, Error: "response_too_large"}
+		answer = Response{Installation: s.installation, ID: answer.ID, Version: Version, Instance: s.instance, Owner: s.owner, Endpoint: s.endpoint, Error: "response_too_large"}
 		encoded, _ = json.Marshal(answer)
 	}
 	_, _ = c.Write(append(encoded, '\n'))
-	if ((r.Command == "shutdown" && answer.Error == "") || closeAccepted) && s.shutdown != nil {
-		s.shutdown()
-	}
 }
 
 type updateResumeEngine interface {

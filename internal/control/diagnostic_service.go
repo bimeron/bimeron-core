@@ -1,0 +1,299 @@
+package control
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"bimeron/core"
+)
+
+type diagnosticCapabilities struct {
+	Version int      `json:"version"`
+	Actions []string `json:"actions"`
+}
+
+type diagnosticService struct {
+	mu       sync.Mutex
+	owner    func(net.Conn) bool
+	lifetime context.Context
+	job      *diagnosticJob
+	history  map[string]*diagnosticJob
+}
+type diagnosticJob struct {
+	id, key, kind, session, instance, phase, step string
+	attempt, revision                             int
+	series                                        dnsSeries
+}
+
+func (s *Server) EnableServiceDiagnostics(ctx context.Context, owner func(net.Conn) bool) {
+	s.diagnostics = &diagnosticService{owner: owner, lifetime: ctx, history: make(map[string]*diagnosticJob)}
+}
+
+func supportedDiagnosticStatus(st core.Status) bool {
+	return st.State == core.Connected && st.Session != nil && st.Session.Active && st.Session.Mode == "vpn" && st.Session.Backend != "ikev2"
+}
+
+type diagnosticFrame struct {
+	Version                              int
+	ID, Command, Instance, Session, Kind string
+	Attempt                              *int
+	RetryKey                             string `json:"retry_key"`
+	JobID                                string `json:"job_id"`
+	SlotID                               string `json:"slot_id"`
+	CatalogueID                          string `json:"catalogue_id"`
+	RecordType                           string `json:"record_type"`
+	Outcome, Reason                      string
+	ElapsedMS                            *int `json:"elapsed_ms"`
+	Cursor                               string
+}
+
+func (j *diagnosticJob) snapshot() map[string]any {
+	m := map[string]any{"job_id": j.id, "kind": j.kind, "instance": j.instance, "session": j.session, "attempt": j.attempt, "phase": j.phase, "step": j.step, "revision": j.revision, "total_slots": seriesSlots}
+	count := 0
+	for i, slot := range j.series.Slots {
+		if slot.Outcome != "" {
+			count++
+			continue
+		}
+		if slot.Issued && j.phase == "running" {
+			m["slot"] = map[string]any{"slot_id": fmt.Sprintf("s%d", i+1), "catalogue_id": fmt.Sprintf("dns-a-%02d", i+1), "record_type": "A", "deadline": j.series.deadline(i).UTC()}
+		}
+	}
+	m["completed_slots"] = count
+	return m
+}
+
+func (d *diagnosticService) advance(s *Server, st core.Status, now time.Time) {
+	j := d.job
+	if j == nil || j.phase != "running" {
+		return
+	}
+	before := j.series
+	if !supportedDiagnosticStatus(st) || st.Session.ID != j.session || st.Attempt != j.attempt {
+		j.phase, j.step = "interrupted", "profile_changed"
+		j.series.Finished = now
+	} else {
+		j.series.next(now)
+		if !j.series.Finished.IsZero() {
+			j.phase, j.step = "completed", "interval_passed"
+			for _, slot := range j.series.Slots {
+				switch slot.Outcome {
+				case "missed":
+					j.phase, j.step = "partial", "slots_missed"
+				case "address", "nodata":
+				default:
+					if j.phase != "partial" {
+						j.phase, j.step = "failed", "dns_failure"
+					}
+				}
+			}
+		}
+	}
+	if before != j.series || j.phase != "running" {
+		j.changed(s, now)
+	}
+}
+
+func (j *diagnosticJob) changed(s *Server, now time.Time) {
+	j.revision++
+	s.record(core.Event{Time: now, State: s.engine.Status().State, Code: "diagnostic_changed"})
+}
+
+func (d *diagnosticService) run(s *Server, j *diagnosticJob) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-d.lifetime.Done():
+			return
+		case <-ticker.C:
+		}
+		d.mu.Lock()
+		if d.job != j || j.phase != "running" {
+			d.mu.Unlock()
+			return
+		}
+		d.advance(s, s.engine.Status(), time.Now())
+		d.mu.Unlock()
+	}
+}
+
+func (d *diagnosticService) request(s *Server, c net.Conn, line []byte) Response {
+	var r diagnosticFrame
+	var fields map[string]json.RawMessage
+	err := json.Unmarshal(line, &r)
+	a := Response{Version: Version, Instance: s.instance, ID: r.ID, Status: s.engine.Status()}
+	if err != nil || len(r.ID) == 0 || len(r.ID) > 64 || json.Unmarshal(line, &fields) != nil {
+		a.Error = "invalid_request"
+		return a
+	}
+	if r.Version != Version {
+		a.Error = "unsupported_protocol"
+		return a
+	}
+	if !d.owner(c) {
+		a.Error = "owner_denied"
+		return a
+	}
+	if r.Instance != s.instance {
+		a.Error = "stale_binding"
+		return a
+	}
+	allowed := map[string]bool{"version": true, "id": true, "instance": true, "command": true}
+	var keys []string
+	switch r.Command {
+	case "diagnostic_start":
+		keys = []string{"session", "attempt", "kind", "retry_key"}
+	case "diagnostic_sample":
+		keys = []string{"job_id", "slot_id", "catalogue_id", "record_type", "outcome", "elapsed_ms", "reason"}
+	case "diagnostic_stop", "diagnostic_snapshot":
+		keys = []string{"job_id"}
+	case "diagnostic_report":
+		keys = []string{"job_id", "cursor"}
+	default:
+		a.Error = "unknown_command"
+		return a
+	}
+	for _, k := range keys {
+		allowed[k] = true
+	}
+	for k, v := range fields {
+		if !allowed[k] || string(v) == "null" {
+			a.Error = "invalid_request"
+			return a
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	a.Status = s.engine.Status()
+	now := time.Now()
+	d.advance(s, a.Status, now)
+	j := d.job
+	if r.Command == "diagnostic_start" {
+		if !supportedDiagnosticStatus(a.Status) || r.Session != a.Status.Session.ID || r.Attempt == nil || *r.Attempt != a.Status.Attempt {
+			a.Error = "stale_binding"
+			return a
+		}
+		if r.RetryKey == "" || len(r.RetryKey) > 64 {
+			a.Error = "invalid_request"
+			return a
+		}
+		if old := d.history[r.RetryKey]; old != nil {
+			if old.kind != r.Kind || old.session != r.Session || old.attempt != *r.Attempt {
+				a.Error = "retry_key_conflict"
+				return a
+			}
+			a.Diagnostic = old.snapshot()
+			return a
+		}
+		if r.Kind != "dns_series" {
+			a.Error = "unsupported_action"
+			return a
+		}
+		if j != nil && j.phase == "running" {
+			a.Error = "busy"
+			a.Diagnostic = j.snapshot()
+			return a
+		}
+		if len(d.history) >= 128 {
+			a.Error = "history_full"
+			return a
+		}
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			a.Error = "unavailable"
+			return a
+		}
+		j = &diagnosticJob{id: hex.EncodeToString(id[:]), instance: s.instance, session: r.Session, attempt: *r.Attempt, kind: r.Kind, key: r.RetryKey, phase: "running", step: r.Kind, series: dnsSeries{Start: now}}
+		d.job = j
+		d.history[j.key] = j
+		d.advance(s, a.Status, now)
+		go d.run(s, j)
+	}
+	if j == nil {
+		if r.Command == "diagnostic_snapshot" && r.JobID == "" {
+			a.Diagnostic = map[string]any{"phase": "idle"}
+		} else {
+			a.Error = "job_not_found"
+		}
+		return a
+	}
+	if r.JobID != "" && r.JobID != j.id {
+		a.Error = "job_not_found"
+		return a
+	}
+	switch r.Command {
+	case "diagnostic_stop":
+		if r.JobID == "" {
+			a.Error = "invalid_request"
+			return a
+		}
+		if j.phase == "running" {
+			j.phase, j.step = "stopped", "stopped"
+			j.series.Finished = now
+			j.changed(s, now)
+		}
+	case "diagnostic_sample":
+		if r.JobID != j.id {
+			a.Error = "job_not_found"
+			return a
+		}
+		found := false
+		for i := range j.series.Slots {
+			if r.SlotID != fmt.Sprintf("s%d", i+1) {
+				continue
+			}
+			found = true
+			if !now.Before(j.series.deadline(i)) {
+				a.Error = "slot_expired"
+				return a
+			}
+			if j.phase != "running" || !j.series.submit(i, now, r.CatalogueID, r.RecordType, r.Outcome, r.Reason, r.ElapsedMS) {
+				a.Error = "invalid_sample"
+				return a
+			}
+			j.changed(s, now)
+			d.advance(s, a.Status, now)
+			break
+		}
+		if !found {
+			a.Error = "invalid_sample"
+			return a
+		}
+	case "diagnostic_report":
+		if r.Cursor != "" {
+			a.Error = "stale_cursor"
+			return a
+		}
+		entries := []map[string]any{}
+		for i, v := range j.series.Slots {
+			if v.Outcome == "" {
+				continue
+			}
+			entry := map[string]any{"slot": i + 1, "code": v.Outcome, "late": v.Late}
+			if v.CatalogueID != "" {
+				entry["catalogue_id"] = v.CatalogueID
+			}
+			if v.Reason != "" {
+				entry["reason"] = v.Reason
+			}
+			if v.ElapsedMS != nil {
+				entry["elapsed_ms"] = *v.ElapsedMS
+			}
+			entries = append(entries, entry)
+		}
+		a.Report = map[string]any{"schema_version": 1, "revision": j.revision, "job_id": j.id, "entries": entries, "started_at": j.series.Start.UTC(), "phase": j.phase}
+		if !j.series.Finished.IsZero() {
+			a.Report["finished_at"] = j.series.Finished.UTC()
+			a.Report["elapsed_ms"] = j.series.Finished.Sub(j.series.Start).Milliseconds()
+		}
+	}
+	a.Diagnostic = j.snapshot()
+	return a
+}
