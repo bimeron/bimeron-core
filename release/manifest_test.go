@@ -65,7 +65,11 @@ func TestManifestGenerationAndTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"channel": "beta"`) || !strings.Contains(string(data), `"size":`) || !strings.Contains(string(data), `"gui_min": "0.3.1"`) || !strings.Contains(string(data), `"gui_max_exclusive": "0.3.3"`) || !strings.Contains(string(data), `"gui_reviewed": true`) {
+	policy, err := release.ReviewedCompatibility()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"channel": "beta"`) || !strings.Contains(string(data), `"size":`) || !strings.Contains(string(data), fmt.Sprintf(`"gui_min": %q`, policy.Min)) || !strings.Contains(string(data), fmt.Sprintf(`"gui_max_exclusive": %q`, policy.Max)) || !strings.Contains(string(data), `"gui_reviewed": true`) {
 		t.Fatal(string(data))
 	}
 	var manifest struct {
@@ -227,9 +231,17 @@ func TestManifestSizeBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	large := strings.Replace(string(compat), `"gui_min": "0.3.1"`, `"gui_min": "0.3.0-`+strings.Repeat("x", releasecard.MaxManifestSize)+`"`, 1)
+	var oversized map[string]any
+	if err := json.Unmarshal(compat, &oversized); err != nil {
+		t.Fatal(err)
+	}
+	oversized["gui_min"] = "0.3.0-" + strings.Repeat("x", releasecard.MaxManifestSize)
+	large, err := json.Marshal(oversized)
+	if err != nil {
+		t.Fatal(err)
+	}
 	largePath := filepath.Join(dir, "large-compatibility.json")
-	if err := os.WriteFile(largePath, []byte(large), 0600); err != nil {
+	if err := os.WriteFile(largePath, large, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := sign(largePath); err == nil || !strings.Contains(out, "at most 2560 bytes") {
