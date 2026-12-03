@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,6 +25,14 @@ func TestMSICoreUpdateRetainsExactPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer imported.Close()
+	// Hosted Windows runners can supply TEMP via a short-name alias.
+	// The coordinator sends the normalized DOS path of the held object.
+	canonical, err := finalPathName(windows.Handle(imported.Fd()), fileNameNormalized|volumeNameDOS)
+	if err != nil || !fixedDriveFinalPath(canonical) {
+		t.Fatalf("fixture canonical path: %q, %v", canonical, err)
+	}
+	exact = canonical[4:]
+	other = filepath.Join(filepath.Dir(exact), filepath.Base(other))
 	if f, err := lockMSICoreUpdatePackage(imported, other, digest, int64(len(body))); err == nil {
 		f.Close()
 		t.Fatal("different file object with identical bytes admitted")

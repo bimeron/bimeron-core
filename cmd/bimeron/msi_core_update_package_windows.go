@@ -47,8 +47,12 @@ func lockMSICoreUpdatePackage(imported *os.File, path, digest string, size int64
 	if err != nil {
 		return nil, err
 	}
-	other, err := imported.Stat()
-	if err != nil || !os.SameFile(info, other) || info.Size() != size {
+	actual, err := observeMSIStagedIdentity(f, digest)
+	if err != nil {
+		return nil, err
+	}
+	other, err := observeMSIStagedIdentity(imported, digest)
+	if err != nil || actual != other || info.Size() != size {
 		return nil, invalid
 	}
 	hash := sha256.New()
