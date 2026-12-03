@@ -535,6 +535,21 @@
       "en": "The server did not pass the connection test. Check the server address, port and key, and your internet connection.",
       "ru": "Сервер не прошёл проверку подключения. Проверьте адрес, порт и ключ сервера, а также подключение к интернету."
     },
+    "xray_worker_unavailable": {
+      "kind": "connection",
+      "en": "The pinned XRAY_JSON worker is unavailable.",
+      "ru": "The pinned XRAY_JSON worker is unavailable."
+    },
+    "xray_worker_start_failed": {
+      "kind": "connection",
+      "en": "The XRAY_JSON worker could not start.",
+      "ru": "The XRAY_JSON worker could not start."
+    },
+    "xray_worker_exited": {
+      "kind": "connection",
+      "en": "The XRAY_JSON worker exited. Core will retry the connection.",
+      "ru": "The XRAY_JSON worker exited. Core will retry the connection."
+    },
     "transport_unavailable": {
       "kind": "connection",
       "en": "Cannot reach the server. Check your internet connection and the server address.",

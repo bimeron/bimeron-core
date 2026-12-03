@@ -4,6 +4,8 @@ import (
 	"bimeron/internal/accesskey"
 	"bimeron/internal/routing"
 	"bimeron/internal/safefile"
+	"bimeron/internal/xrayengine"
+	"bimeron/internal/xrayjson"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +18,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == xrayjson.ChildCommand {
+		if !xrayjson.NativePrototype() || xrayengine.Run(os.Args[2:]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(os.Args[1:]); err != nil {
 		// A subcommand flag set has already printed its usage for -h.
 		if errors.Is(err, flag.ErrHelp) {
@@ -46,6 +54,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "subscription":
+		return subscriptionCommand(args[1:])
 	case "help", "-h", "-help", "--help":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: bimeron help")

@@ -180,7 +180,13 @@ jobs:
         run: |
           xray_dir="$(go mod download -json github.com/xtls/xray-core@v1.260327.0 | jq -r .Dir)"
           go -C "$xray_dir" build -o "$RUNNER_TEMP/xray" ./main
-          CGO_ENABLED=1 BIMERON_XRAY_BIN="$RUNNER_TEMP/xray" go test -race ./internal/vmess -run '^TestXray(VMessAEAD|VLESS)$' -count=1 -v
+          CGO_ENABLED=1 BIMERON_XRAY_BIN="$RUNNER_TEMP/xray" go test -race ./internal/vmess -run '^TestXray(VMessAEAD|VLESS|VLESSMux)$' -count=1 -v
+      - name: Check pinned XRAY_JSON worker
+        run: |
+          go build -trimpath -ldflags "-X bimeron/internal/xrayjson.nativePrototype=enabled" -o "$RUNNER_TEMP/bimeron" ./cmd/bimeron
+          BIMERON_XRAY_CORE_BIN="$RUNNER_TEMP/bimeron" go test -race ./internal/xrayjson -count=1
+          go test -race ./internal/xrayengine -run '^Test(NativeDNSQueryStrategy|PackagedGeoSite|GeoSiteAssetPrecedence|GeoSiteRouteWithIPIfNonMatch)$' -count=1
+          go test ./internal/xrayjson -run '^$' -bench '^BenchmarkImport40$' -benchtime=200ms
       - name: Trojan TCP, WebSocket, and gRPC interoperability with Xray
         run: CGO_ENABLED=1 BIMERON_XRAY_BIN="$RUNNER_TEMP/xray" go test -race ./internal/trojan -run '^TestXrayTrojanInterop$' -count=1 -v
       - name: Shadowsocks 2022 SIP022 and SIP023 interoperability with Xray
@@ -282,9 +288,16 @@ jobs:
       # Avoid overlapping deadline-bound PowerShell children with package builds,
       # including the Apple manifest tests' nested cross-builds. Keep test timing
       # visible: serialization does not diagnose stalls before script entry.
-      - run: go test -p 1 -v ./...
+      - run: go test -p 1 -v ./... github.com/tailscale/wf
         env:
           BIMERON_REQUIRE_REPARSE_TAGS: '1'
+      - name: Check pinned XRAY_JSON worker
+        run: |
+          $core = Join-Path $env:RUNNER_TEMP 'bimeron.exe'
+          go build -trimpath -ldflags '-H windowsgui -X bimeron/internal/xrayjson.nativePrototype=enabled' -o $core ./cmd/bimeron
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:BIMERON_XRAY_CORE_BIN = $core
+          go test -race ./internal/xrayjson -count=1
       - run: go vet ./...
       - name: Read a real cloud-file placeholder
         env:
@@ -318,7 +331,7 @@ jobs:
           GOARCH: '386'
           CGO_ENABLED: '0'
         # Apply the same package scheduling to fresh native 386 test binaries.
-        run: go test -p 1 -v ./internal/systemvpn ./internal/killswitch ./internal/windowsnet
+        run: go test -p 1 -v ./internal/systemvpn ./internal/killswitch ./internal/windowsnet github.com/tailscale/wf
 
   test-apple-unsigned:
     # ARM64 hosted runners currently fail before acquiring a machine.

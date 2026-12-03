@@ -111,13 +111,14 @@ func TestLastErrorIsAlwaysCatalogCode(t *testing.T) {
 	}
 	// Loss of the established session keeps recovering; the uncoded failure
 	// is published only as the generic catalog code.
-	for e.Status().State != Reconnecting {
+	status := e.Status()
+	for status.State != Reconnecting {
 		if ctx.Err() != nil {
 			t.Fatal("no recovery", e.Status())
 		}
 		time.Sleep(time.Millisecond)
+		status = e.Status()
 	}
-	status := e.Status()
 	if status.LastError != connectionFailed || status.ErrorStage != "" {
 		t.Fatalf("status = %+v", status)
 	}

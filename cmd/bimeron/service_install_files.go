@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 )
 
-// serviceInstallFiles are the files service install places in the protected
-// installation directory.
-var serviceInstallFiles = []string{"bimeron.exe", "wintun.dll", "WINTUN-LICENSE.txt"}
+// serviceInstallFiles includes the legacy companion so uninstall can also
+// clean up an upgraded service installation.
+var serviceInstallFiles = []string{"bimeron.exe", "wintun.dll", "WINTUN-LICENSE.txt", "bimeron-xray-worker.exe"}
 
 // updateHoldFile is the record of kill switch protection kept across a
 // service update (ADR 0041), in the protected installation directory. The

@@ -197,6 +197,9 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 			}
 		}()
 	}
+	if c.xrayConfig != nil {
+		return prepareXrayVPN(lifetime, ctx, c, path, report, metadata)
+	}
 	report("key_resolve", "Resolving access key through outbound interface")
 	p, outbound, endpoints, err := resolveOnPath(ctx, c, path)
 	if err != nil {
@@ -429,6 +432,10 @@ func (s *vpnSession) Reconnect(ctx context.Context) error {
 	return nil
 }
 func (s *vpnSession) Wait(ctx context.Context) error {
+	var workerDone <-chan struct{}
+	if worker, ok := s.tcp.(*xrayTransport); ok {
+		workerDone = worker.Done
+	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	now := time.Now()
@@ -458,6 +465,8 @@ func (s *vpnSession) Wait(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-workerDone:
+			return fault("xray_worker_exited", true)
 		case <-ticker.C:
 		}
 		if err := monitor.step(ctx, time.Now()); err != nil {

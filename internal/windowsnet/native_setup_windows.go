@@ -3,11 +3,13 @@
 package windowsnet
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -95,6 +97,48 @@ func nativeAddAddresses(c Config) error {
 		ownedNative.Lock()
 		ownedNative.byTag[c.Tag].addresses = append(ownedNative.byTag[c.Tag].addresses, row)
 		ownedNative.Unlock()
+	}
+	return nil
+}
+
+func nativeWaitAddresses(ctx context.Context, c Config) error {
+	ownedNative.Lock()
+	resources := ownedNative.byTag[c.Tag]
+	var addresses []windows.MibUnicastIpAddressRow
+	if resources != nil {
+		addresses = append(addresses, resources.addresses...)
+	}
+	ownedNative.Unlock()
+	if len(addresses) == 0 {
+		return fmt.Errorf("no owned tunnel addresses")
+	}
+	return waitForPreferredAddresses(ctx, addresses, windows.GetUnicastIpAddressEntry)
+}
+
+func waitForPreferredAddresses(ctx context.Context, addresses []windows.MibUnicastIpAddressRow, lookup func(*windows.MibUnicastIpAddressRow) error) error {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for _, address := range addresses {
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			current := address
+			if err := lookup(&current); err != nil {
+				return fmt.Errorf("check tunnel address: %w", err)
+			}
+			if current.DadState == windows.IpDadStatePreferred {
+				break
+			}
+			if current.DadState != windows.IpDadStateTentative {
+				return fmt.Errorf("tunnel address is unusable (state %d)", current.DadState)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+			}
+		}
 	}
 	return nil
 }
