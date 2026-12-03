@@ -30,6 +30,7 @@ const (
 // or credentials. Events may be dropped if the consumer is slow; Status is authoritative.
 
 type Event struct {
+	DiagnosticSession  string    `json:"-"`
 	ReconnectAttempt   int       `json:",omitempty"`
 	ReconnectLimit     int       `json:",omitempty"`
 	ReconnectCycle     int       `json:",omitempty"`
@@ -155,6 +156,8 @@ func lastErrorCode(err error) string {
 }
 
 type Engine struct {
+	diagnosticConnect func(context.Context) error
+	diagnosticFacts   func(context.Context, string) map[string]string
 	// lifecycle serializes Start and the cancellation step of Stop, so a
 	// kill switch handover cannot interleave with another session change.
 	lifecycle sync.Mutex
@@ -303,7 +306,11 @@ func (e *Engine) emitLocked(code, message string) {
 }
 func (e *Engine) eventLocked(code, message string) Event {
 	s := e.statusLocked()
-	return Event{Time: time.Now(), State: s.State, Code: code, Message: message, Attempt: s.Attempt, LastError: s.LastError, ErrorStage: s.ErrorStage, LastErrorPermanent: s.LastErrorPermanent,
+	session := ""
+	if code == "dns_failed" && s.Session != nil && s.Session.Active {
+		session = s.Session.ID
+	}
+	return Event{DiagnosticSession: session, Time: time.Now(), State: s.State, Code: code, Message: message, Attempt: s.Attempt, LastError: s.LastError, ErrorStage: s.ErrorStage, LastErrorPermanent: s.LastErrorPermanent,
 		ReconnectAttempt: s.ReconnectAttempt, ReconnectLimit: s.ReconnectLimit, ReconnectCycle: s.ReconnectCycle, ReconnectPhase: s.ReconnectPhase, NextAttemptAt: s.NextAttemptAt, KillSwitch: s.KillSwitch}
 }
 func (e *Engine) transition(state State, err error) {
@@ -466,6 +473,8 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 	observe, tunnel := e.observe, cfg.Name
 	e.network = func() string { return observe(tunnel) }
 	e.status = Status{Session: info, State: Connecting, Since: time.Now()}
+	e.diagnosticConnect = nil
+	e.diagnosticFacts = nil
 	if cfg.IKEv2 != nil {
 		e.status.Native = &NativeStatus{ProfileReadiness: "not_checked", CredentialReadiness: "not_checked", CertificateReadiness: "not_checked", Requested: cfg.IKEv2.KillSwitch, WFP: "inactive", DNS: "inactive", RASCleanup: "not_started", DNSCleanup: "not_started", WFPCleanup: "not_started"}
 		cfg.nativeUpdate = func(update func(*NativeStatus)) {
@@ -634,6 +643,8 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if e.status.Session != nil {
+			e.diagnosticConnect = endpoints.ping
+			e.diagnosticFacts = endpoints.facts
 			e.status.Session.ServerTCP = endpoints.tcp
 			e.status.Session.ServerUDP = endpoints.udp
 			e.status.Session.ServerTCPName = endpoints.tcpName

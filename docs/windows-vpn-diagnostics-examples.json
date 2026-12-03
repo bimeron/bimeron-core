@@ -1,0 +1,736 @@
+[
+  {
+    "name": "legacy_hello",
+    "response": {
+      "id": "00000000-0000-0000-0000-00010000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "disconnected",
+        "Attempt": 0,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": ""
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00010000",
+      "command": "hello"
+    }
+  },
+  {
+    "name": "idle",
+    "response": {
+      "id": "00000000-0000-0000-0000-00020000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostics": {
+        "version": 1,
+        "actions": [
+          "quick",
+          "dns_series"
+        ]
+      },
+      "diagnostic": {
+        "phase": "idle"
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00020000",
+      "command": "hello"
+    }
+  },
+  {
+    "name": "series_running",
+    "response": {
+      "id": "00000000-0000-0000-0000-00030000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "running",
+        "step": "dns_series",
+        "completed_slots": 2,
+        "total_slots": 9,
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00030000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "local_10055",
+    "response": {
+      "id": "00000000-0000-0000-0000-00040000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "bind_10055_confirmed",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00040000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "unconfirmed_owner",
+    "response": {
+      "id": "00000000-0000-0000-0000-00050000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "owner_unconfirmed",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00050000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "udp_timeout",
+    "response": {
+      "id": "00000000-0000-0000-0000-00060000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "udp_only_timeout",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00060000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "site_tls",
+    "response": {
+      "id": "00000000-0000-0000-0000-00070000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "site_tls_failure",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00070000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "repair_running",
+    "response": {
+      "id": "00000000-0000-0000-0000-00080000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "running",
+        "step": "repair",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00080000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "repair_failed",
+    "response": {
+      "id": "00000000-0000-0000-0000-00090000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "failed",
+        "step": "service_start_failed",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00090000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "successful_interval",
+    "response": {
+      "id": "00000000-0000-0000-0000-000a0000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "completed",
+        "step": "interval_passed",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-000a0000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "partial_interval",
+    "response": {
+      "id": "00000000-0000-0000-0000-000b0000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "partial",
+        "step": "slots_missed",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-000b0000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "profile_changed",
+    "response": {
+      "id": "00000000-0000-0000-0000-000c0000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "interrupted",
+        "step": "profile_changed",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-000c0000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "service_restarted",
+    "response": {
+      "id": "00000000-0000-0000-0000-000d0000",
+      "instance": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "version": 1,
+      "status": {
+        "State": "disconnected",
+        "Attempt": 0,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": ""
+      },
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 3,
+        "phase": "interrupted",
+        "step": "service_restarted",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-000d0000",
+      "command": "diagnostic_snapshot",
+      "instance": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+    }
+  },
+  {
+    "name": "stats_unavailable",
+    "response": {
+      "id": "00000000-0000-0000-0000-000e0000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "system",
+          "kill_switch_requested": false,
+          "backend": "ikev2",
+          "stats_unavailable": true
+        }
+      },
+      "stats_snapshot": {
+        "status": {
+          "State": "connected",
+          "Attempt": 1,
+          "Since": "2026-12-03T12:00:00Z",
+          "LastError": "",
+          "Session": {
+            "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "active": true,
+            "mode": "vpn",
+            "ipv6": "system",
+            "kill_switch_requested": false,
+            "backend": "ikev2",
+            "stats_unavailable": true
+          }
+        }
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-000e0000",
+      "command": "stats_snapshot"
+    }
+  },
+  {
+    "name": "owner_denied",
+    "response": {
+      "id": "00000000-0000-0000-0000-000f0000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "error": "owner_denied"
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-000f0000",
+      "command": "diagnostic_snapshot",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+    }
+  },
+  {
+    "name": "stale_binding",
+    "response": {
+      "id": "00000000-0000-0000-0000-00100000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "error": "stale_binding"
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00100000",
+      "command": "diagnostic_start",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "attempt": 1,
+      "kind": "quick",
+      "retry_key": "start-key-1"
+    }
+  },
+  {
+    "name": "retry_key_conflict",
+    "response": {
+      "id": "00000000-0000-0000-0000-00110000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "version": 1,
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      },
+      "error": "retry_key_conflict"
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00110000",
+      "command": "diagnostic_start",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "attempt": 1,
+      "kind": "repair",
+      "retry_key": "start-key-1"
+    }
+  },
+  {
+    "name": "retry_original",
+    "response": {
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 1,
+        "phase": "running",
+        "step": "quick",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      },
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00120000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00120000",
+      "command": "diagnostic_start",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "attempt": 1,
+      "kind": "quick",
+      "retry_key": "start-key-1"
+    }
+  },
+  {
+    "name": "retry_replayed",
+    "response": {
+      "diagnostic": {
+        "job_id": "job-1",
+        "revision": 1,
+        "phase": "running",
+        "step": "quick",
+        "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "attempt": 1
+      },
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00130000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00130000",
+      "command": "diagnostic_start",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "session": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "attempt": 1,
+      "kind": "quick",
+      "retry_key": "start-key-1"
+    }
+  },
+  {
+    "name": "events_dropped",
+    "response": {
+      "cursor": 5,
+      "dropped": true,
+      "events": [
+        {
+          "sequence": 5,
+          "event": {
+            "Time": "2026-12-03T12:00:00Z",
+            "State": "connected",
+            "Code": "connected",
+            "Message": "Connected",
+            "Attempt": 1,
+            "LastError": ""
+          }
+        }
+      ],
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00140000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00140000",
+      "command": "events",
+      "after": 1
+    }
+  },
+  {
+    "name": "events_invalid_cursor",
+    "response": {
+      "cursor": 5,
+      "error": "invalid_cursor",
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00150000",
+      "instance": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "status": {
+        "State": "connected",
+        "Attempt": 1,
+        "Since": "2026-12-03T12:00:00Z",
+        "LastError": "",
+        "Session": {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "active": true,
+          "mode": "vpn",
+          "ipv6": "enable",
+          "kill_switch_requested": false
+        }
+      }
+    },
+    "request": {
+      "version": 1,
+      "id": "00000000-0000-0000-0000-00150000",
+      "command": "events",
+      "after": 6
+    }
+  }
+]
