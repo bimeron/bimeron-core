@@ -93,7 +93,7 @@ func TestCatalogMatchesSource(t *testing.T) {
 
 // nonCatalogLiteral lists Code literals that are not error codes, such as
 // event codes for normal state changes.
-var nonCatalogLiteral = map[string]bool{"state": true, "connected": true}
+var nonCatalogLiteral = map[string]bool{"state": true, "connected": true, "diagnostic_changed": true}
 
 func TestProblemNeverLeaksCauseText(t *testing.T) {
 	cause := errors.New("secret-sentinel")

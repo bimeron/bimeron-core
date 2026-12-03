@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -27,7 +28,9 @@ type SessionInfo struct {
 }
 
 type sessionEndpoints struct {
+	facts                      func(context.Context, string) map[string]string
 	tcp, udp, tcpName, udpName string
+	ping                       func(context.Context) error
 }
 
 func newSessionInfo(c SessionConfig) (*SessionInfo, error) {
@@ -56,4 +59,26 @@ func newSessionInfo(c SessionConfig) (*SessionInfo, error) {
 		ipv6 = "disable"
 	}
 	return &SessionInfo{ID: hex.EncodeToString(id[:]), ProfileID: profileID, ProfileName: string(name), Active: true, Mode: c.Mode, IPv6: ipv6, KillSwitchRequested: c.KillSwitch}, nil
+}
+
+// DiagnosticTCPProbe returns the dial function captured by the active packet
+// runtime, with its resolved ingress and physical interface binding.
+func (e *Engine) DiagnosticTCPProbe(session string, attempt int) (string, func(context.Context) error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.status
+	if s.Session == nil || !s.Session.Active || s.State != Connected || s.Session.ID != session || s.Attempt != attempt || s.Session.Mode != "vpn" || e.diagnosticConnect == nil {
+		return "", nil
+	}
+	return s.Session.ServerTCP, e.diagnosticConnect
+}
+
+func (e *Engine) DiagnosticProfileProbe(session string, attempt int) func(context.Context, string) map[string]string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.status
+	if s.Session == nil || !s.Session.Active || s.State != Connected || s.Session.ID != session || s.Attempt != attempt || s.Session.Mode != "vpn" {
+		return nil
+	}
+	return e.diagnosticFacts
 }
