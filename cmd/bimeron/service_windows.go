@@ -123,8 +123,10 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	if h.listen == nil && h.msiCoreUpdateAuthorize != nil {
 		if err := startProvisionedMSICoreUpdateListener(ctx, h.owner, func(j msiCoreUpdateJournal) func(net.Conn) (msiCoreUpdatePeer, func(), error) {
 			return h.msiCoreUpdateAuthorize(ctx, j, server.ServiceInstance(), engine.Status)
-		}, &server.MSICoreUpdateCoordinator); err != nil && log != nil {
-			log.Error(1, "msi_update_listener_failed")
+		}, &server.MSICoreUpdateCoordinator); err != nil {
+			if historyErr := startMSICoreUpdateHistory(ctx, h.owner, server.ServiceInstance()); historyErr != nil && log != nil {
+				log.Error(1, "msi_update_listener_failed")
+			}
 		}
 	}
 	go func() { done <- server.Serve(ctx, l) }()

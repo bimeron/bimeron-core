@@ -75,13 +75,19 @@ func (c *msiCoreUpdateOriginCustody) enroll(conn net.Conn, req msiCoreUpdateRequ
 }
 
 func (c *msiCoreUpdateOriginCustody) checkPeer(conn net.Conn, check func(*msiCoreUpdateOriginLaunch, windows.Handle, string, uint32) bool) bool {
-	fd, ok := conn.(interface{ Fd() uintptr })
-	if !ok {
-		return false
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending == nil {
+		return false
+	}
+	return inspectMSIPipePeer(conn, func(h windows.Handle, sid string, session uint32) bool {
+		return check(c.pending, h, sid, session)
+	})
+}
+
+func inspectMSIPipePeer(conn net.Conn, check func(windows.Handle, string, uint32) bool) bool {
+	fd, ok := conn.(interface{ Fd() uintptr })
+	if !ok {
 		return false
 	}
 	var pid uint32
@@ -106,7 +112,7 @@ func (c *msiCoreUpdateOriginCustody) checkPeer(conn net.Conn, check func(*msiCor
 	if err := windows.GetTokenInformation(token, windows.TokenSessionId, (*byte)(unsafe.Pointer(&session)), 4, &length); err != nil {
 		return false
 	}
-	return check(c.pending, h, user.User.Sid.String(), session)
+	return check(h, user.User.Sid.String(), session)
 }
 
 // Check the coordinator's imported origin object against the live enrolled

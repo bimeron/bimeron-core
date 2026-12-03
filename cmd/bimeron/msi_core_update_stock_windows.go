@@ -59,6 +59,9 @@ func newInstalledWindowsService(owner string) windowsService {
 			}
 			return msiCoreUpdatePeer{
 				prepare: stagedCallbacks.prepare, terminal: stagedCallbacks.terminal,
+				history: func(req msiCoreUpdateRequest) (msiCoreUpdateObservation, bool) {
+					return j.history(conn, req, owner, floor.InstallationID, instance)
+				},
 				redeem: func(req msiCoreUpdateRequest) bool { return updater.redeem(conn, req, j) },
 				reserveOrigin: func(req msiCoreUpdateRequest) (msiCoreUpdateOriginReservation, bool) {
 					return reserveMSIStockOrigin(ctx, j, floor.InstallationID, owner, instance, status, &origin, &reservation, &history, conn, req)

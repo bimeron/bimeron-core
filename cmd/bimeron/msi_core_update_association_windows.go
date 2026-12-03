@@ -49,6 +49,7 @@ type msiCoreUpdatePeer struct {
 	consentTarget func(msiCoreUpdateRequest) (msiCoreUpdateConsentTarget, time.Time, bool)
 	apply         func(msiCoreUpdateRequest, msiCoreUpdateConsentTarget) (msiCoreUpdateObservation, bool)
 	redeem        func(msiCoreUpdateRequest) bool
+	history       func(msiCoreUpdateRequest) (msiCoreUpdateObservation, bool)
 }
 
 func serveMSICoreUpdateAssociation(conn net.Conn, authorize func(net.Conn) (msiCoreUpdatePeer, func(), error), exchange time.Duration) {
@@ -143,6 +144,12 @@ func serveMSICoreUpdateAssociation(conn net.Conn, authorize func(net.Conn) (msiC
 		}
 		if peer.registerCoordinator(next) {
 			reply(next, msiCoreUpdateObservation{"not_started", "coordinator_enrolled"}, nil, nil)
+		}
+	case "query_msi_core_update_history":
+		if peer.history != nil && reader.Buffered() == 0 {
+			if result, ok := peer.history(first); ok {
+				reply(first, result, nil, nil)
+			}
 		}
 	case "redeem_msi_core_update":
 		if peer.redeem != nil && reader.Buffered() == 0 && peer.redeem(first) {
