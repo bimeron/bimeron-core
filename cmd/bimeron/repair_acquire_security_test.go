@@ -44,7 +44,7 @@ func TestRepairAcquisitionSignedPolicyNegatives(t *testing.T) {
 		name, min, max string
 		accept         bool
 	}{
-		{"current release", "0.3.1", "0.3.3", true},
+		{"current release", base.Compatibility.Min, base.Compatibility.Max, true},
 		{"previous release", "0.3.0", "0.3.2", false},
 		{"wider upper", "0.3.1", "0.4.0", false},
 		{"wider lower", "0.3.0", "0.3.3", false},
