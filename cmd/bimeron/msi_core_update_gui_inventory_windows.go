@@ -125,6 +125,12 @@ func decodeTargetGUIInventory(raw []byte, arch, guiSHA string) ([]msiRuntimeFile
 		}
 		switch strings.ToLower(path.Ext(f.Path)) {
 		case ".dll", ".qm", ".conf":
+		case ".txt":
+			switch f.Path {
+			case "MINIZ-LICENSE.txt", "MONOCYPHER-LICENSE.txt", "QT-GPL-3.0.txt", "QT-LGPL-3.0.txt", "QT-NOTICE.txt":
+			default:
+				return nil, invalid
+			}
 		case ".exe":
 			if f.Path != gui || f.Size == 0 || f.SHA256 != guiSHA {
 				return nil, invalid
