@@ -11,6 +11,7 @@ import (
 // Capabilities describes what the current build supports on this platform.
 // A GUI should read these instead of assuming feature parity across targets.
 type Capabilities struct {
+	MSICoreUpdateContract  int               `json:"msi_core_update_contract,omitempty"`
 	GuardedRestoreContract int               `json:"guarded_restore_contract,omitempty"`
 	GeoIPSplit             bool              `json:"geoip_split"`
 	GeoSiteSplit           bool              `json:"geosite_split"`

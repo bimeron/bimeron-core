@@ -34,6 +34,8 @@ var guardedRestoreTargetBuild string
 type windowsService struct {
 	owner  string
 	listen func(string) (net.Listener, error)
+	// Set only by verified installed SOURCE provisioning.
+	msiCoreUpdateAuthorize func(context.Context, msiCoreUpdateJournal, string, func() core.Status) func(net.Conn) (msiCoreUpdatePeer, func(), error)
 	// updateHold overrides the record of protection kept across an update;
 	// the installed service keeps it next to its executable.
 	updateHold *core.UpdateHold
@@ -117,6 +119,13 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 			return true, 1
 		}
 		go serveServiceReadiness(ctx, server, readiness, cancel)
+	}
+	if h.listen == nil && h.msiCoreUpdateAuthorize != nil {
+		if err := startProvisionedMSICoreUpdateListener(ctx, h.owner, func(j msiCoreUpdateJournal) func(net.Conn) (msiCoreUpdatePeer, func(), error) {
+			return h.msiCoreUpdateAuthorize(ctx, j, server.ServiceInstance(), engine.Status)
+		}, &server.MSICoreUpdateCoordinator); err != nil && log != nil {
+			log.Error(1, "msi_update_listener_failed")
+		}
 	}
 	go func() { done <- server.Serve(ctx, l) }()
 	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
@@ -288,6 +297,12 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		fmt.Printf("{\"kill_switch_update_hold_contract\":%s}\n", contract)
 		return nil
 	}
+	if args[0] == "run-msi-updater" {
+		return runStockMSIUpdater(args[1:])
+	}
+	if args[0] == "provision-msi-core-update" {
+		return provisionMSICoreUpdateCommand(args[1:])
+	}
 	if args[0] == "run" {
 		if len(args) != 2 {
 			return fmt.Errorf("invalid service arguments")
@@ -299,7 +314,7 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		if err != nil || !isService {
 			return fmt.Errorf("service run requires SCM")
 		}
-		return svc.Run(serviceName, windowsService{owner: args[1]})
+		return svc.Run(serviceName, newInstalledWindowsService(args[1]))
 	}
 	if args[0] == "status" {
 		if len(args) != 1 {

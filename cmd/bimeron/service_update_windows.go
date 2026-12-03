@@ -105,6 +105,12 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 		return fmt.Errorf("another service update is running")
 	}
 	defer windows.ReleaseMutex(lock)
+	return updateWindowsServiceLocked(ctx, s, expect, forceActivate, guard, nil)
+}
+
+// The caller owns the existing update mutex on its locked OS thread.
+func updateWindowsServiceLocked(ctx context.Context, s *mgr.Service, expect updateExpectation, forceActivate bool,
+	guard *restoreIntent, managed *managedServiceUpdateReceipt) (err error) {
 	config, err := s.Config()
 	if err != nil {
 		return err
@@ -156,7 +162,9 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 	if _, err = os.Lstat(backup); !os.IsNotExist(err) {
 		return fmt.Errorf("previous update backup present; resolve it before retrying")
 	}
-	defer removeStagedUpdate(staged, &err)
+	if managed == nil {
+		defer removeStagedUpdate(staged, &err)
+	}
 	if err = stageVerifiedUpdate(expect.source, staged, expect.sha256, copyUpdateSource); err != nil {
 		return err
 	}
@@ -240,7 +248,7 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 		kept = profile != ""
 		return err
 	}, func() error {
-		return replaceServiceExecutable(target, staged, backup, func() error {
+		return replaceServiceExecutableWithReceipt(target, staged, backup, func() error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -292,7 +300,7 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 				}
 				return err
 			})
-		})
+		}, managed)
 	}, func() error {
 		if err := rollbackContext().Err(); err != nil {
 			return err

@@ -38,6 +38,15 @@ func publishRestoreRecord(directory, operation, kind string, value any) error {
 	if err != nil {
 		return err
 	}
+	return publishProtectedServiceRecord(path, value)
+}
+
+// Publish a record without replacement in a verified machine-protected directory.
+func publishProtectedServiceRecord(path string, value any) error {
+	return publishProtectedServiceRecordWithACL(path, value, "D:P(A;;FA;;;SY)(A;;FA;;;BA)")
+}
+
+func publishProtectedServiceRecordWithACL(path string, value any, sddl string) error {
 	b, err := json.Marshal(value)
 	if err != nil {
 		return err
@@ -55,7 +64,7 @@ func publishRestoreRecord(directory, operation, kind string, value any) error {
 	if err != nil {
 		return err
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return err
 	}
