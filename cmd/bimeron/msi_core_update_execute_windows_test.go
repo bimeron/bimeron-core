@@ -6,6 +6,12 @@ import (
 	"testing"
 )
 
+func TestStockMSIInstallProperties(t *testing.T) {
+	if got, want := stockMSIInstallProperties, "ALLUSERS=1 REBOOT=ReallySuppress"; got != want {
+		t.Fatalf("managed MSI properties = %q, want %q", got, want)
+	}
+}
+
 func TestMSICoreUpdateExecuteExactEvidence(t *testing.T) {
 	staged := msiCoreUpdateStagedIdentity{strings.Repeat("a", 16), strings.Repeat("b", 32), strings.Repeat("c", 64)}
 	payload := fmt.Sprintf(`{"origin_exit":{"ack":true,"exit_code":0},"staged_msi":{"volume_serial":%q,"file_id":%q,"sha256":%q}}`,

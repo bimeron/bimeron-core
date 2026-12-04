@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const stockMSIInstallProperties = "ALLUSERS=1 REBOOT=ReallySuppress"
+
 func decodeMSICoreUpdateExecute(payload []byte, expected msiCoreUpdateStagedIdentity) bool {
 	var fields map[string]json.RawMessage
 	if !repairJSONUnique(payload) || json.Unmarshal(payload, &fields) != nil || len(fields) != 2 {
@@ -63,7 +65,7 @@ func executeStockMSITransaction(path string, admit, commit, rolledBack func() bo
 	if err != nil {
 		return uncertain
 	}
-	properties, _ := windows.UTF16PtrFromString("REBOOT=ReallySuppress")
+	properties, _ := windows.UTF16PtrFromString(stockMSIInstallProperties)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	// Share the Core update mutex with the direct Core installer and updater.
