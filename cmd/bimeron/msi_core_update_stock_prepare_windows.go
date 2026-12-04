@@ -120,7 +120,7 @@ func stockMSICoordinatorCallbacks(ctx context.Context, status func() core.Status
 			windows.CloseHandle(originHandle)
 		}
 	}
-	callbacks := j.retainCoordinator(func(req msiCoreUpdateRequest, body *bufio.Reader) (msiCoreUpdatePrepared, time.Time, bool) {
+	verifyPrepare := func(req msiCoreUpdateRequest, body *bufio.Reader) (msiCoreUpdatePrepared, time.Time, bool) {
 		var prepared msiCoreUpdatePrepared
 		deny := func() (msiCoreUpdatePrepared, time.Time, bool) { return prepared, time.Time{}, false }
 		var err error
@@ -178,47 +178,68 @@ func stockMSICoordinatorCallbacks(ctx context.Context, status func() core.Status
 		sourceStatus = status()
 		expiry = time.Now().Add(30 * time.Minute)
 		return prepared, expiry, true
-	}, func(req msiCoreUpdateRequest, p msiCoreUpdatePrepared) (msiCoreUpdateTerminalRecord, bool) {
-		if staged == nil {
-			return msiCoreUpdateTerminalRecord{}, false
-		}
-		evidence, ok := decodeMSICoreUpdateTerminal(req.Payload, staged.file.Name(), staged.identity.SHA256)
-		if !ok {
-			return msiCoreUpdateTerminalRecord{}, false
-		}
-		f, err := importStockMSIFile(peer, evidence.Launch.MSIHandle)
-		if err != nil {
-			return msiCoreUpdateTerminalRecord{}, false
-		}
-		defer f.Close()
-		process, err := importMSICoreUpdateLaunchProcess(peer, evidence.Launch.ProcessHandle)
-		if err != nil {
-			return msiCoreUpdateTerminalRecord{}, false
-		}
-		defer windows.CloseHandle(process.handle)
-		code, ok := verifyMSICoreUpdateObservedTerminal(evidence, staged, f, originHandle, process.handle)
-		if !ok || !stockMSIInstallerImage(process.handle) {
-			return msiCoreUpdateTerminalRecord{}, false
-		}
-		old := sourceOrigin.Parent
-		_, oldErr := resolveMachineMSIGUI(old.MSI.Product, old.MSI.Package, old.MSI.Component, old.Version)
-		oldAbsent := errors.Is(oldErr, windows.ERROR_UNKNOWN_PRODUCT)
-		m := targetParent.MSI
-		path, err := resolveMachineMSIGUI(m.Product, m.Package, m.Component, targetParent.Version)
-		targetVerified := false
-		if err == nil && code == 0 {
-			unlock, err := holdInstalledMSIGUI(path, targetFiles)
-			if err == nil {
-				defer unlock()
-				targetVerified = true
+	}
+	var prepared msiCoreUpdatePrepared
+	callbacks := msiCoreUpdatePeer{
+		prepare: func(req msiCoreUpdateRequest, body *bufio.Reader) (time.Time, *msiCoreUpdateStagedIdentity, bool) {
+			p, deadline, ok := verifyPrepare(req, body)
+			if !ok || !time.Now().Before(deadline) || j.publishPrepared(p) != nil {
+				return time.Time{}, nil, false
 			}
+			prepared = p
+			return deadline, &p.StagedMSI, true
+		},
+	}
+	callbacks.execute = func(req msiCoreUpdateRequest, progress func() bool) (msiCoreUpdateObservation, bool) {
+		deny := msiCoreUpdateObservation{}
+		if staged == nil || !time.Now().Before(expiry) ||
+			req.OperationID != prepared.OperationID || req.SourceInstance != prepared.SourceInstance ||
+			!decodeMSICoreUpdateExecute(req.Payload, prepared.StagedMSI) {
+			return deny, false
 		}
-		result := stockMSITerminalOutcome(code, stockMSIRebootClear(), oldAbsent, targetVerified)
-		return msiCoreUpdateTerminalRecord{Prepared: p, Observation: result}, true
-	})
-	terminal := callbacks.terminal
-	callbacks.terminal = func(req msiCoreUpdateRequest) (msiCoreUpdateObservation, bool) {
-		result, ok := terminal(req)
+		code, exited, err := observeMSICoreUpdateExit(originHandle)
+		if err != nil || !exited || code != 0 {
+			return deny, false
+		}
+		old, target := sourceOrigin.Parent, targetParent
+		fits := func(parent msiDesktopParent, files []msiRuntimeFile) bool {
+			m := parent.MSI
+			path, err := resolveMachineMSIGUI(m.Product, m.Package, m.Component, parent.Version)
+			if err != nil {
+				return false
+			}
+			unlock, err := holdInstalledMSIGUI(path, files)
+			if err != nil {
+				return false
+			}
+			unlock()
+			return true
+		}
+		absent := func(parent msiDesktopParent) bool {
+			m := parent.MSI
+			_, err := resolveMachineMSIGUI(m.Product, m.Package, m.Component, parent.Version)
+			return errors.Is(err, windows.ERROR_UNKNOWN_PRODUCT)
+		}
+		ready := func() bool {
+			return ctx.Err() == nil && stockMSIRebootClear() && reflect.DeepEqual(sourceStatus, status())
+		}
+		baseline := func() bool {
+			return ready() && fits(old, sourceOrigin.Inventory) && absent(target)
+		}
+		admit := func() bool {
+			return time.Now().Before(expiry) && baseline() && staged.matchesInstallPath(custody.ownerSID, target.MSI.Size)
+		}
+		if !admit() || j.publishExecuting(prepared) != nil {
+			return deny, false
+		}
+		origin.releaseExitedImage(req, originHandle)
+		result := msiCoreUpdateObservation{"terminal_failure", "blocked"}
+		if progress() {
+			result = executeStockMSITransaction(staged.file.Name(), admit, func() bool {
+				return ready() && absent(old) && fits(target, targetFiles)
+			}, baseline)
+		}
+		ok := j.publishTerminal(msiCoreUpdateTerminalRecord{Prepared: prepared, Observation: result}) == nil
 		if !ok || result != (msiCoreUpdateObservation{"terminal_success", "eligible"}) {
 			return result, ok
 		}
@@ -228,10 +249,10 @@ func stockMSICoordinatorCallbacks(ctx context.Context, status func() core.Status
 				return ctx.Err() == nil && stockMSIRebootClear() && reflect.DeepEqual(sourceStatus, status())
 			})
 		if err != nil {
-			return msiCoreUpdateObservation{"terminal_success", "recovery"}, true
+			return result, true
 		}
 		if err := postcommit.resume(ctx, child, req, custody.ownerSID, custody.session, expiry); err != nil {
-			return msiCoreUpdateObservation{"terminal_success", "recovery"}, true
+			return result, true
 		}
 		return result, true
 	}

@@ -29,9 +29,10 @@ func (c *msiCoreUpdateOriginCustody) resume(ctx context.Context, child *msiCoreU
 	}
 	closeThread := func() { windows.CloseHandle(child.process.Thread) }
 	defer closeThread()
+	releaseImage := sync.OnceFunc(child.imageRelease)
 	closeChild := func() {
 		windows.CloseHandle(child.process.Process)
-		child.imageRelease()
+		releaseImage()
 	}
 	deny := func(err error) error {
 		// Only the not-yet-resumed child created by SOURCE may be retired here.
@@ -47,7 +48,7 @@ func (c *msiCoreUpdateOriginCustody) resume(ctx context.Context, child *msiCoreU
 	launch := &msiCoreUpdateOriginLaunch{
 		process: child.process.Process, ownerSID: ownerSID, session: session,
 		operationID: req.OperationID, sourceInstance: req.SourceInstance, restartID: req.ID,
-		exitAckID: ackID, expires: expiry,
+		exitAckID: ackID, expires: expiry, releaseImage: releaseImage,
 	}
 	c.pending = launch
 	count, err := windows.ResumeThread(child.process.Thread)
@@ -130,4 +131,17 @@ func (c *msiCoreUpdateOriginCustody) matchesPreparedOrigin(req msiCoreUpdateRequ
 	}
 	state, err := windows.WaitForSingleObject(l.process, 0)
 	return err == nil && state == uint32(windows.WAIT_TIMEOUT)
+}
+
+// Release the verified old GUI image after its exact enrolled process has
+// exited. Keeping these no-delete handles prevents MSI from removing it.
+func (c *msiCoreUpdateOriginCustody) releaseExitedImage(req msiCoreUpdateRequest, process windows.Handle) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.pending
+	if l == nil || l.operationID != req.OperationID || l.sourceInstance != req.SourceInstance ||
+		!sameMSIProcessObject(l.process, process) || l.releaseImage == nil {
+		return
+	}
+	l.releaseImage()
 }

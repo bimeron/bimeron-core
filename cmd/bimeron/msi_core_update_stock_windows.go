@@ -58,7 +58,7 @@ func newInstalledWindowsService(owner string) windowsService {
 				stagedCallbacks, release = stockMSICoordinatorCallbacks(ctx, status, custody, conn, j, floor, slot, active, &origin)
 			}
 			return msiCoreUpdatePeer{
-				prepare: stagedCallbacks.prepare, terminal: stagedCallbacks.terminal,
+				prepare: stagedCallbacks.prepare, execute: stagedCallbacks.execute,
 				history: func(req msiCoreUpdateRequest) (msiCoreUpdateObservation, bool) {
 					return j.history(conn, req, owner, floor.InstallationID, instance)
 				},

@@ -44,7 +44,7 @@ func decodeMSICoreUpdateRequest(frame []byte) (msiCoreUpdateRequest, error) {
 		return req, invalid
 	}
 	switch req.Command {
-	case "prepare_msi_core_update", "record_msi_core_update_terminal":
+	case "prepare_msi_core_update", "record_msi_core_update_terminal", "execute_msi_core_update":
 		// These are validated against the typed evidence by their handlers.
 	case "query_msi_core_update_history", "query_msi_core_update", "redeem_msi_core_update", "restart_msi_origin", "ack_msi_origin_exit", "rejoin_msi_origin":
 		if len(payload) != 0 {

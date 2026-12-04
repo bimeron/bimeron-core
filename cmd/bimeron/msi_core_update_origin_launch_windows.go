@@ -20,6 +20,7 @@ type msiCoreUpdateOriginLaunch struct {
 	exitAckID      string
 	expires        time.Time
 	enrolled       atomic.Bool
+	releaseImage   func()
 }
 
 func (l *msiCoreUpdateOriginLaunch) enroll(req msiCoreUpdateRequest, peer windows.Handle, ownerSID string, session uint32, now time.Time) bool {

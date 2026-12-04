@@ -86,6 +86,39 @@ func TestMSICoreUpdateRetainedPipe(t *testing.T) {
 	}
 	reconnected.Close()
 
+	managed := msiCoreUpdatePeer{prepare: coordinator.prepare, execute: func(req msiCoreUpdateRequest, progress func() bool) (msiCoreUpdateObservation, bool) {
+		if req.ID != strings.Repeat("b", 32) || !progress() {
+			return msiCoreUpdateObservation{}, false
+		}
+		return msiCoreUpdateObservation{"terminal_success", "eligible"}, true
+	}}
+	executeFrame := strings.Replace(frame("execute_msi_core_update", id), `"id":"`+id+`"`, `"id":"`+strings.Repeat("b", 32)+`"`, 1)
+	managedConn := connect(managed, nil)
+	managedDecoder := json.NewDecoder(managedConn)
+	send(managedConn, frame("prepare_msi_core_update", id)+strings.Repeat("x", 4*(1+msiCoreUpdateSignatureSize)))
+	want(managedDecoder, msiCoreUpdateObservation{"pending", "prepared"})
+	send(managedConn, executeFrame)
+	want(managedDecoder, msiCoreUpdateObservation{"pending", "installing"})
+	want(managedDecoder, msiCoreUpdateObservation{"terminal_success", "eligible"})
+	managedConn.Close()
+
+	direct := connect(managed, nil)
+	send(direct, executeFrame)
+	if err := json.NewDecoder(direct).Decode(&msiCoreUpdateResponse{}); err == nil {
+		t.Fatal("execute without retained prepare admitted")
+	}
+	direct.Close()
+
+	oldTerminal := connect(managed, nil)
+	send(oldTerminal, frame("prepare_msi_core_update", id)+strings.Repeat("x", 4*(1+msiCoreUpdateSignatureSize)))
+	oldDecoder := json.NewDecoder(oldTerminal)
+	want(oldDecoder, msiCoreUpdateObservation{"pending", "prepared"})
+	send(oldTerminal, frame("record_msi_core_update_terminal", id))
+	if err := oldDecoder.Decode(&msiCoreUpdateResponse{}); err == nil {
+		t.Fatal("coordinator-supplied terminal admitted by the managed peer")
+	}
+	oldTerminal.Close()
+
 	query := connect(msiCoreUpdatePeer{query: func(msiCoreUpdateRequest) (msiCoreUpdateObservation, bool) {
 		return msiCoreUpdateObservation{"terminal_success", "eligible"}, true
 	}}, nil)

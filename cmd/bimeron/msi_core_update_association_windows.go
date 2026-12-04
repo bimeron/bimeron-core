@@ -40,6 +40,7 @@ type msiCoreUpdatePeer struct {
 	// callback verified the evidence and durably recorded the observation.
 	prepare             func(msiCoreUpdateRequest, *bufio.Reader) (time.Time, *msiCoreUpdateStagedIdentity, bool)
 	terminal            func(msiCoreUpdateRequest) (msiCoreUpdateObservation, bool)
+	execute             func(msiCoreUpdateRequest, func() bool) (msiCoreUpdateObservation, bool)
 	query               func(msiCoreUpdateRequest) (msiCoreUpdateObservation, bool)
 	reserveOrigin       func(msiCoreUpdateRequest) (msiCoreUpdateOriginReservation, bool)
 	rejoinOrigin        func(msiCoreUpdateRequest) (time.Time, bool)
@@ -207,7 +208,7 @@ func serveMSICoreUpdateAssociation(conn net.Conn, authorize func(net.Conn) (msiC
 			reply(next, outcome, nil, nil)
 		}
 	case "prepare_msi_core_update":
-		if peer.prepare == nil || peer.terminal == nil || conn.SetReadDeadline(time.Now().Add(exchange)) != nil {
+		if peer.prepare == nil || (peer.execute == nil && peer.terminal == nil) || conn.SetReadDeadline(time.Now().Add(exchange)) != nil {
 			return
 		}
 		end, staged, ok := peer.prepare(first, reader)
@@ -216,12 +217,20 @@ func serveMSICoreUpdateAssociation(conn net.Conn, authorize func(net.Conn) (msiC
 			return
 		}
 		next, ok := read(end)
-		if !ok || reader.Buffered() != 0 || next.Command != "record_msi_core_update_terminal" ||
+		if !ok || reader.Buffered() != 0 ||
 			next.OperationID != first.OperationID || next.SourceInstance != first.SourceInstance {
 			return
 		}
-		if state, ok := peer.terminal(next); ok {
-			reply(next, state, nil, nil)
+		if peer.execute != nil && next.Command == "execute_msi_core_update" && next.ID != first.ID {
+			if state, ok := peer.execute(next, func() bool {
+				return reply(next, msiCoreUpdateObservation{"pending", "installing"}, nil, nil)
+			}); ok {
+				reply(next, state, nil, nil)
+			}
+		} else if peer.terminal != nil && next.Command == "record_msi_core_update_terminal" {
+			if state, ok := peer.terminal(next); ok {
+				reply(next, state, nil, nil)
+			}
 		}
 	}
 }

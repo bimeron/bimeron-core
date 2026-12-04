@@ -96,6 +96,14 @@ func (j msiCoreUpdateJournal) publishPrepared(p msiCoreUpdatePrepared) error {
 	return publishProtectedServiceRecordWithACL(filepath.Join(j.directory.Name(), p.OperationID+".prepared.json"), p, msiCoreUpdateJournalSDDL)
 }
 
+func (j msiCoreUpdateJournal) publishExecuting(p msiCoreUpdatePrepared) error {
+	var expected msiCoreUpdatePrepared
+	if !p.valid() || j.read(p.OperationID, "prepared", &expected) != nil || p != expected {
+		return errors.New("execution does not match prepared MSI Core update")
+	}
+	return publishProtectedServiceRecordWithACL(filepath.Join(j.directory.Name(), p.OperationID+".executing.json"), p, msiCoreUpdateJournalSDDL)
+}
+
 func (j msiCoreUpdateJournal) publishTerminal(r msiCoreUpdateTerminalRecord) error {
 	var prepared msiCoreUpdatePrepared
 	if err := j.read(r.Prepared.OperationID, "prepared", &prepared); err != nil {
