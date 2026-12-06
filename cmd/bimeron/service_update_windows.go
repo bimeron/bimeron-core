@@ -105,6 +105,12 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 		return fmt.Errorf("another service update is running")
 	}
 	defer windows.ReleaseMutex(lock)
+	return updateWindowsServiceLocked(ctx, s, expect, forceActivate, guard, nil)
+}
+
+// The caller owns the existing update mutex on its locked OS thread.
+func updateWindowsServiceLocked(ctx context.Context, s *mgr.Service, expect updateExpectation, forceActivate bool,
+	guard *restoreIntent, seal func(rolledBack bool, verifyHeld func(context.Context, string) error) error) (err error) {
 	config, err := s.Config()
 	if err != nil {
 		return err
@@ -156,7 +162,9 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 	if _, err = os.Lstat(backup); !os.IsNotExist(err) {
 		return fmt.Errorf("previous update backup present; resolve it before retrying")
 	}
-	defer removeStagedUpdate(staged, &err)
+	if seal == nil {
+		defer removeStagedUpdate(staged, &err)
+	}
 	if err = stageVerifiedUpdate(expect.source, staged, expect.sha256, copyUpdateSource); err != nil {
 		return err
 	}
@@ -240,7 +248,21 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 		kept = profile != ""
 		return err
 	}, func() error {
-		return replaceServiceExecutable(target, staged, backup, func() error {
+		verifyHeld := func(ctx context.Context, version string) error {
+			return waitUpdatedServiceWithRetainedHold(ctx, version, profile, func() string {
+				return marker.TransactionProfile(transaction)
+			}, control.CallService)
+		}
+		var managed *managedServiceUpdateReceipt
+		if seal != nil {
+			managed = &managedServiceUpdateReceipt{readyAndSeal: func(rolledBack bool) error {
+				if kept {
+					return seal(rolledBack, verifyHeld)
+				}
+				return seal(rolledBack, nil)
+			}}
+		}
+		return replaceServiceExecutableWithReceipt(target, staged, backup, func() error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -260,13 +282,10 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 						return control.CallServiceReadiness(ctx, state.ProcessId, r)
 					})
 				}
-				return waitUpdatedServiceWithCall(ctx, expect.version, kept, func(ctx context.Context, r control.Request) (control.Response, error) {
-					a, err := control.CallService(ctx, r)
-					if err == nil && kept && r.Command == "status" {
-						err = verifyRetainedUpdate(a.Status, profile, marker.TransactionProfile(transaction))
-					}
-					return a, err
-				})
+				if kept {
+					return verifyHeld(ctx, expect.version)
+				}
+				return waitUpdatedServiceWithCall(ctx, expect.version, false, control.CallService)
 			})
 		}, func() error {
 			// A client may already have restarted the held profile on the
@@ -286,13 +305,20 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 				if err := commitUpdateStop(rollbackContext(), s, id); err != nil {
 					return err
 				}
-				profile, err := marker.StopOutcome(id)
-				if required && err == nil && profile == "" {
+				stoppedProfile, err := marker.StopOutcome(id)
+				if required && err == nil && stoppedProfile == "" {
 					return fmt.Errorf("rollback protection unconfirmed")
+				}
+				if err == nil && seal != nil {
+					// A rollback restart must prove the hold from its own stop.
+					if kept && stoppedProfile != profile {
+						return fmt.Errorf("rollback held profile changed")
+					}
+					transaction, profile, kept = id, stoppedProfile, stoppedProfile != ""
 				}
 				return err
 			})
-		})
+		}, managed)
 	}, func() error {
 		if err := rollbackContext().Err(); err != nil {
 			return err
@@ -425,6 +451,19 @@ func commitUpdateStop(ctx context.Context, s *mgr.Service, id string) error {
 		return err
 	}
 	return windowsUpdateCleanupProven(state)
+}
+
+// The normal service pipe authenticates its owner and SCM PID. The readiness
+// exchange binds hello and full status to the same service instance.
+func waitUpdatedServiceWithRetainedHold(ctx context.Context, version, profile string, verifiedProfile func() string,
+	call func(context.Context, control.Request) (control.Response, error)) error {
+	return waitUpdatedServiceWithCall(ctx, version, true, func(ctx context.Context, r control.Request) (control.Response, error) {
+		a, err := call(ctx, r)
+		if err == nil && r.Command == "status" {
+			err = verifyRetainedUpdate(a.Status, profile, verifiedProfile())
+		}
+		return a, err
+	})
 }
 
 func verifyRetainedUpdate(status core.Status, expected, verified string) error {

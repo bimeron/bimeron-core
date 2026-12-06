@@ -14,6 +14,7 @@ import (
 type Capabilities struct {
 	XrayJSONSourceSyntax   int               `json:"xrayJsonSourceSyntax,omitempty"`
 	XrayJSONSubscription   int               `json:"xrayJsonSubscription,omitempty"`
+	MSICoreUpdateContract  int               `json:"msi_core_update_contract,omitempty"`
 	GuardedRestoreContract int               `json:"guarded_restore_contract,omitempty"`
 	GeoIPSplit             bool              `json:"geoip_split"`
 	GeoSiteSplit           bool              `json:"geosite_split"`
