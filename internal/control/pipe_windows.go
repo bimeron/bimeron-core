@@ -325,3 +325,31 @@ func (h processHandle) Alive() bool {
 }
 
 func (h processHandle) Close() { windows.CloseHandle(h.handle) }
+
+const ServiceMSICoreUpdatePipe = `\\.\pipe\Bimeron.Core.MsiUpdate.V1`
+
+// ListenServiceMSICoreUpdate has no console fallback. Only the SCM
+// LocalSystem service may host this endpoint.
+func ListenServiceMSICoreUpdate(ownerSID string) (net.Listener, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	if user.User.Sid.String() != serviceObjectOwner {
+		return nil, windows.ERROR_ACCESS_DENIED
+	}
+	sddl, err := servicePipeSDDL("SY", ownerSID)
+	if err != nil {
+		return nil, err
+	}
+	return listenPipe(ServiceMSICoreUpdatePipe, sddl)
+}
+
+func DialMSICoreUpdateService(ctx context.Context) (net.Conn, error) {
+	return dialServicePipe(ctx, ServiceMSICoreUpdatePipe, pipeTrust{serviceOwner: serviceObjectOwner, service: serviceName})
+}
+
+func MSICoreUpdateServicePeer(c net.Conn) bool {
+	owner, err := pipeOwner(c)
+	return err == nil && owner == serviceObjectOwner && serviceProcessMatches(c, serviceName)
+}

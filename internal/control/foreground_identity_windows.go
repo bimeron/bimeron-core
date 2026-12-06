@@ -91,6 +91,10 @@ func protectedDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 }
 
 func openLocked(path string, directory bool) (*os.File, error) {
+	return openLockedShared(path, directory, windows.FILE_SHARE_READ)
+}
+
+func openLockedShared(path string, directory bool, share uint32) (*os.File, error) {
 	ptr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, errForegroundIdentity
@@ -99,7 +103,7 @@ func openLocked(path string, directory bool) (*os.File, error) {
 	if directory {
 		flags |= windows.FILE_FLAG_BACKUP_SEMANTICS
 	}
-	h, err := windows.CreateFile(ptr, windows.GENERIC_READ|windows.READ_CONTROL, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, flags, 0)
+	h, err := windows.CreateFile(ptr, windows.GENERIC_READ|windows.READ_CONTROL, share, nil, windows.OPEN_EXISTING, flags, 0)
 	if err != nil {
 		// Optional recovery records may not exist yet. Retain the native cause
 		// so absence can be distinguished from access or sharing failures;
@@ -162,6 +166,10 @@ func lockForegroundConfig(path string) (*os.File, func(), error) {
 func lockImage(path string) ([]*os.File, string, error) { return lockExpectedImage(path, nil) }
 
 func lockExpectedImage(path string, expected *ProcessIdentity) ([]*os.File, string, error) {
+	return lockExpectedImageWithJournal(path, expected, "")
+}
+
+func lockExpectedImageWithJournal(path string, expected *ProcessIdentity, journal string) ([]*os.File, string, error) {
 	root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	if err != nil {
 		return nil, "", errForegroundIdentity
@@ -187,7 +195,12 @@ func lockExpectedImage(path string, expected *ProcessIdentity) ([]*os.File, stri
 	}
 	for i := len(paths) - 1; i >= 0; i-- {
 		p := paths[i]
-		f, e := openLocked(p, p != clean)
+		share := uint32(windows.FILE_SHARE_READ)
+		if p == journal {
+			// The journal publishes sibling records while this directory is held.
+			share |= windows.FILE_SHARE_WRITE
+		}
+		f, e := openLockedShared(p, p != clean, share)
 		if e != nil {
 			return fail(e)
 		}
@@ -306,7 +319,22 @@ func expectedPipePeer(c net.Conn, server bool, expected *ProcessIdentity) (Proce
 // LockRepairImage validates and retains handles for a protected executable and
 // its parent chain until the caller completes the privileged transaction.
 func LockRepairImage(path string) (func(), error) {
-	files, _, err := lockImage(path)
+	return lockRepairImage(path, "")
+}
+
+// LockMSIUpdaterImage pins the verified updater while allowing the immediate
+// journal directory to publish records. The image and every directory remain
+// locked against deletion.
+func LockMSIUpdaterImage(path, journal string) (func(), error) {
+	if filepath.Clean(path) != path || filepath.Clean(journal) != journal || filepath.Dir(path) != journal ||
+		filepath.Base(journal) != "msi-core-update" || filepath.Base(path) != "bimeron.exe" {
+		return nil, errForegroundIdentity
+	}
+	return lockRepairImage(path, journal)
+}
+
+func lockRepairImage(path, journal string) (func(), error) {
+	files, _, err := lockExpectedImageWithJournal(path, nil, journal)
 	if err != nil {
 		return nil, err
 	}
