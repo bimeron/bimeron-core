@@ -54,18 +54,24 @@ type LoggedEvent struct {
 	Sequence uint64     `json:"sequence"`
 	Event    core.Event `json:"event"`
 }
+type MSICoreUpdateCoordinator struct {
+	RuntimeArchiveSHA256 string `json:"runtime_archive_sha256"`
+	ImageSHA256          string `json:"image_sha256"`
+}
+
 type Response struct {
-	DiagnosticReportJobID     string                  `json:"diagnostic_report_job_id,omitempty"`
-	DiagnosticReportAvailable bool                    `json:"diagnostic_report_available,omitempty"`
-	DiagnosticWarning         map[string]any          `json:"diagnostic_warning,omitempty"`
-	Ping                      map[string]any          `json:"ping,omitempty"`
-	Diagnostics               *diagnosticCapabilities `json:"diagnostics,omitempty"`
-	Diagnostic                map[string]any          `json:"diagnostic,omitempty"`
-	Report                    map[string]any          `json:"report,omitempty"`
-	Restore                   *RestoreProof           `json:"restore,omitempty"`
-	UpdateTransaction         string                  `json:"update_transaction,omitempty"`
-	UpdateCommitSupported     bool                    `json:"update_commit_supported,omitempty"`
-	closeAccepted             bool                    // internal admission result; never serialized
+	DiagnosticReportJobID     string                    `json:"diagnostic_report_job_id,omitempty"`
+	DiagnosticReportAvailable bool                      `json:"diagnostic_report_available,omitempty"`
+	DiagnosticWarning         map[string]any            `json:"diagnostic_warning,omitempty"`
+	Ping                      map[string]any            `json:"ping,omitempty"`
+	Diagnostics               *diagnosticCapabilities   `json:"diagnostics,omitempty"`
+	Diagnostic                map[string]any            `json:"diagnostic,omitempty"`
+	Report                    map[string]any            `json:"report,omitempty"`
+	Restore                   *RestoreProof             `json:"restore,omitempty"`
+	UpdateTransaction         string                    `json:"update_transaction,omitempty"`
+	UpdateCommitSupported     bool                      `json:"update_commit_supported,omitempty"`
+	closeAccepted             bool                      // internal admission result; never serialized
+	MSICoreUpdateCoordinator  *MSICoreUpdateCoordinator `json:"msi_core_update_coordinator,omitempty"`
 
 	SessionBoundStats   bool                   `json:"session_bound_stats,omitempty"`
 	DaemonSessionGuards bool                   `json:"daemon_session_guards,omitempty"`
@@ -116,35 +122,36 @@ type statsSnapshotProvider interface {
 }
 
 type Server struct {
-	diagnostics           *diagnosticService
-	ikeGeneration         uint64
-	ikeDisabled           bool
-	ikeOwner              context.Context
-	ikeProfile, ikeServer string
-	ikeMu                 sync.Mutex
-	ikePending            *ikeAuth
-	installation          string
-	build                 func() core.BuildDetails
-	foreground            bool
-	owner                 *ProcessIdentity
-	endpoint              string
-	authorize             func(net.Conn) (func(), error)
-	foregroundDispatch    func(context.Context, Request) Response
-	instance              string
-	engine                Engine
-	command               sync.Mutex
-	mu                    sync.Mutex
-	history               []LoggedEvent
-	sequence              uint64
-	load                  func(string) (core.SessionConfig, error)
-	shutdown              context.CancelFunc
-	closing               bool // protected by command
-	abandonOnExit         atomic.Bool
-	QueryRestore          func(net.Conn, Request) RestoreProof
-	FinalizeRestore       func(context.Context, Request, ProcessWatch) RestoreProof
-	UpdateCommitted       func(string)
-	WriteUpdateHold       func(string, string) error
-	RenewUpdateHold       func(string) func(string) error
+	diagnostics              *diagnosticService
+	ikeGeneration            uint64
+	ikeDisabled              bool
+	ikeOwner                 context.Context
+	ikeProfile, ikeServer    string
+	ikeMu                    sync.Mutex
+	ikePending               *ikeAuth
+	installation             string
+	build                    func() core.BuildDetails
+	foreground               bool
+	owner                    *ProcessIdentity
+	endpoint                 string
+	authorize                func(net.Conn) (func(), error)
+	foregroundDispatch       func(context.Context, Request) Response
+	instance                 string
+	engine                   Engine
+	command                  sync.Mutex
+	mu                       sync.Mutex
+	history                  []LoggedEvent
+	sequence                 uint64
+	load                     func(string) (core.SessionConfig, error)
+	shutdown                 context.CancelFunc
+	closing                  bool // protected by command
+	abandonOnExit            atomic.Bool
+	QueryRestore             func(net.Conn, Request) RestoreProof
+	FinalizeRestore          func(context.Context, Request, ProcessWatch) RestoreProof
+	UpdateCommitted          func(string)
+	WriteUpdateHold          func(string, string) error
+	RenewUpdateHold          func(string) func(string) error
+	MSICoreUpdateCoordinator *MSICoreUpdateCoordinator
 	// command protects the prepare_update hold for the next service stop.
 	hold *updateHold
 	// PeerProcess, when set, watches the process at the other end of a
@@ -367,6 +374,10 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
 			}
+			if s.MSICoreUpdateCoordinator != nil {
+				c.MSICoreUpdateContract = 1
+				answer.MSICoreUpdateCoordinator = s.MSICoreUpdateCoordinator
+			}
 			answer.Capabilities = &c
 			build := s.build()
 			answer.Core = &build
@@ -405,6 +416,10 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
+			}
+			if s.MSICoreUpdateCoordinator != nil {
+				c.MSICoreUpdateContract = 1
+				answer.MSICoreUpdateCoordinator = s.MSICoreUpdateCoordinator
 			}
 			answer.Capabilities = &c
 		case "events":
@@ -654,3 +669,6 @@ func (s *Server) supportsUpdateResume() bool {
 	engine, ok := s.engine.(updateResumeEngine)
 	return !s.foreground && ok && engine.SupportsUpdateResume()
 }
+
+// ServiceInstance identifies the current control service lifetime.
+func (s *Server) ServiceInstance() string { return s.instance }
