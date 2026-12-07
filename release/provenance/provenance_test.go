@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"bimeron/release"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,9 +75,19 @@ func TestCLIBinaryProvenance(t *testing.T) {
 		return checkCLIBinary(b, goos, goarch, rev, "fixture", "fixture")
 	}
 	for _, target := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"}, {"windows", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"}} {
-		b := r.build(t, target[0], target[1], releaseFlags)
+		flags := releaseFlags
+		if target[0] == "windows" {
+			flags = append([]string{"-tags", release.WindowsUpdateContractTag}, releaseFlags...)
+		}
+		b := r.build(t, target[0], target[1], flags)
 		if err := check(b, target[0], target[1], r.rev); err != nil {
 			t.Fatalf("%s/%s release build refused: %v", target[0], target[1], err)
+		}
+	}
+	for _, tags := range []string{"", release.WindowsUpdateContractTag + ",extra"} {
+		b := r.build(t, "windows", "amd64", append([]string{"-tags", tags}, releaseFlags...))
+		if err := check(b, "windows", "amd64", r.rev); err == nil || !strings.Contains(err.Error(), "-tags") {
+			t.Fatalf("unexpected provenance for Windows tags %q: %v", tags, err)
 		}
 	}
 	good := r.build(t, "linux", "amd64", releaseFlags)

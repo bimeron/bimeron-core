@@ -28,7 +28,6 @@ import (
 
 const serviceName = "BimeronCore"
 
-var windowsUpdateArtifactContract string
 var guardedRestoreTargetBuild string
 
 type windowsService struct {
@@ -343,11 +342,7 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		return fmt.Errorf("usage: bimeron service install [-automatic] | update -source <absolute-path> -version <version> -sha256 <executable-sha256> | describe | start | stop | status | uninstall")
 	}
 	if args[0] == "update-contract" && len(args) == 1 {
-		contract := windowsUpdateArtifactContract
-		if contract == "" {
-			contract = "1"
-		}
-		fmt.Printf("{\"kill_switch_update_hold_contract\":%s}\n", contract)
+		fmt.Printf("{\"kill_switch_update_hold_contract\":%d}\n", windowsUpdateArtifactContract)
 		return nil
 	}
 	if args[0] == "run-msi-updater" {
