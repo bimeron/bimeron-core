@@ -124,7 +124,7 @@ func (*windowsPlatform) Inspect(ctx context.Context, name string, startup bool) 
 		return networkPath{}, fault("network_inspect_failed", true)
 	}
 	identity, _ := json.Marshal(s)
-	return networkPath{identity: string(identity), dns: s.DNS, dialer: net.Dialer{Timeout: 15 * time.Second, Control: windowsnet.BoundDialer(s)}}, nil
+	return networkPath{identity: string(identity), dns: s.DNS, echo: s.EchoIngress, dialer: net.Dialer{Timeout: 15 * time.Second, Control: windowsnet.BoundDialer(s)}}, nil
 }
 func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRouter, report func(string, string)) (result link, err error) {
 	owned := &cleanup{}
