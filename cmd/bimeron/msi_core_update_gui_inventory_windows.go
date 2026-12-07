@@ -13,6 +13,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const msiDesktopInstalledSizeLimit = 160 << 20
+
 // Read only from the SOURCE-owned staged offer, whose verified leaf and
 // ancestors must remain held for this entire call.
 func (p *msiCoreUpdateStagedPackage) readTargetGUIInventory() ([]byte, error) {
@@ -123,24 +125,28 @@ func decodeTargetGUIInventory(raw []byte, arch, guiSHA string) ([]msiRuntimeFile
 			f.Size > msiRuntimeFileLimit || !restoreHex(f.SHA256, 64) {
 			return nil, invalid
 		}
-		switch strings.ToLower(path.Ext(f.Path)) {
-		case ".dll", ".qm", ".conf":
-		case ".txt":
-			switch f.Path {
-			case "MINIZ-LICENSE.txt", "MONOCYPHER-LICENSE.txt", "QT-GPL-3.0.txt", "QT-LGPL-3.0.txt", "QT-NOTICE.txt":
-			default:
-				return nil, invalid
-			}
-		case ".exe":
-			if f.Path != gui || f.Size == 0 || f.SHA256 != guiSHA {
+		switch f.Path {
+		case gui:
+			if f.Size == 0 || f.SHA256 != guiSHA {
 				return nil, invalid
 			}
 			found = true
+		case "bimeron-core.exe", "repair/bimeron-repair.exe":
+			if f.Size == 0 {
+				return nil, invalid
+			}
+		case "CORE-LICENSE.txt", "THIRD_PARTY_NOTICES.txt", "WINTUN-LICENSE.txt", "repair/WINTUN-LICENSE.txt",
+			"MINIZ-LICENSE.txt", "MONOCYPHER-LICENSE.txt", "QT-GPL-3.0.txt", "QT-LGPL-3.0.txt", "QT-NOTICE.txt",
+			"geodata/geoip.dat", "geodata/geosite.dat", "geodata/LICENSE.txt", "geodata/release.json", "geodata/SOURCE.txt":
 		default:
-			return nil, invalid
+			switch strings.ToLower(path.Ext(f.Path)) {
+			case ".dll", ".qm", ".conf":
+			default:
+				return nil, invalid
+			}
 		}
 		size += f.Size
-		if size > msiRuntimeArchiveLimit {
+		if size > msiDesktopInstalledSizeLimit {
 			return nil, invalid
 		}
 		last = f.Path

@@ -127,7 +127,10 @@ func restoreServiceBackup(target, backup string, cause error, managed *managedSe
 	if err := managed.readyAndSeal(true); err != nil {
 		return errors.Join(cause, err, errManagedUpdateReconcile)
 	}
-	return errors.Join(cause, os.Remove(backup))
+	if err := removeRolledBackServiceBackup(backup); err != nil {
+		return errors.Join(cause, fmt.Errorf("restored successfully but backup cleanup failed: %w", err))
+	}
+	return cause
 }
 
 func activateServiceUpdate(ctx context.Context, wasRunning, force bool, start, ready func() error) error {

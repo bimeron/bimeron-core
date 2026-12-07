@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,31 +19,35 @@ import (
 	"bimeron/release"
 )
 
+func writeManifestArchives(t *testing.T, dir, tag string) map[string][]byte {
+	t.Helper()
+	executables := make(map[string][]byte)
+	for _, arch := range []string{"amd64", "arm64"} {
+		binary := filepath.Join(dir, "core-"+arch+".exe")
+		build := exec.Command("go", "build", "-trimpath", "-tags", release.WindowsUpdateContractTag, "-o", binary, "../cmd/bimeron")
+		build.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+arch, "CGO_ENABLED=0")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build Windows contract fixture: %v: %s", err, out)
+		}
+		exe, err := os.ReadFile(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		executables[arch] = exe
+		writeManifestArchive(t, filepath.Join(dir, "bimeron-"+tag+"-windows-"+arch+".zip"), "windows-"+arch+"/bimeron.exe", exe)
+		writeManifestArchive(t, filepath.Join(dir, "bimeron-"+tag+"-linux-"+arch+".zip"), "fixture", []byte(arch))
+	}
+	return executables
+}
+
 func TestManifestGenerationAndTamper(t *testing.T) {
 	isolateSignerEnv(t)
 	dir := t.TempDir()
-	for _, platform := range []string{"windows", "linux"} {
-		for _, arch := range []string{"amd64", "arm64"} {
-			name := "bimeron-v0.1.0-beta.2-" + platform + "-" + arch + ".zip"
-			writeManifestArchive(t, filepath.Join(dir, name), "fixture", []byte(name))
-		}
-	}
-	bin := filepath.Join(dir, "test-core.exe")
-	build := exec.Command("go", "build", "-ldflags", "-s -w -X main.windowsUpdateArtifactContract=1", "-o", bin, "../cmd/bimeron")
-	build.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build Windows contract fixture: %v: %s", err, out)
-	}
-	executable, err := os.ReadFile(bin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeManifestArchive(t, filepath.Join(dir, "bimeron-v0.1.0-beta.2-windows-amd64.zip"), "windows-amd64/bimeron.exe", executable)
-	writeManifestArchive(t, filepath.Join(dir, "bimeron-v0.1.0-beta.2-windows-arm64.zip"), "windows-arm64/bimeron.exe", executable)
+	executables := writeManifestArchives(t, dir, "v0.5.1-beta.2")
 	seed := make([]byte, ed25519.SeedSize)
 	key := ed25519.NewKeyFromSeed(seed)
 	run := func(verify bool) error {
-		args := []string{"run", "../scripts/release-manifest.go", "-tag", "v0.1.0-beta.2", "-dir", dir, "-compat", "compatibility.json"}
+		args := []string{"run", "../scripts/release-manifest.go", "-tag", "v0.5.1-beta.2", "-dir", dir, "-compat", "compatibility.json"}
 		if verify {
 			args = append(args, "-verify")
 		}
@@ -80,15 +85,53 @@ func TestManifestGenerationAndTamper(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, artifact := range manifest.Archives {
-		if artifact.OS == "windows" && artifact.Arch == "amd64" {
-			want := fmt.Sprintf("%x", sha256.Sum256(executable))
+		if artifact.OS == "windows" {
+			want := fmt.Sprintf("%x", sha256.Sum256(executables[artifact.Arch]))
 			if artifact.UpdateContract != 1 || artifact.ExecutableSHA256 != want {
-				t.Fatal("contract not bound to the amd64 executable", artifact)
+				t.Fatal("contract not bound to the Windows executable", artifact)
 			}
 		} else if artifact.UpdateContract != 0 || artifact.ExecutableSHA256 != "" {
 			t.Fatal("unexpected contract for unsupported artifact", artifact)
 		}
 	}
+	amd64ZIP := filepath.Join(dir, "bimeron-v0.5.1-beta.2-windows-amd64.zip")
+	bare := filepath.Join(dir, "untagged.exe")
+	build := exec.Command("go", "build", "-trimpath", "-o", bare, "../cmd/bimeron")
+	build.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build untagged fixture: %v: %s", err, out)
+	}
+	untagged, err := os.ReadFile(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongPE := append([]byte(nil), executables["amd64"]...)
+	peOffset := binary.LittleEndian.Uint32(wrongPE[0x3c:])
+	binary.LittleEndian.PutUint16(wrongPE[peOffset+4:], 0xaa64)
+	for _, tc := range []struct {
+		name, member string
+		image        []byte
+	}{
+		{"missing canonical member", "BIMERON.EXE", executables["amd64"]},
+		{"wrong PE machine", "windows-amd64/bimeron.exe", wrongPE},
+		{"wrong architecture", "windows-amd64/bimeron.exe", executables["arm64"]},
+		{"untagged", "windows-amd64/bimeron.exe", untagged},
+		{"malformed image", "windows-amd64/bimeron.exe", []byte("invalid")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeManifestArchive(t, amd64ZIP, tc.member, tc.image)
+			if err := run(false); err == nil || !strings.Contains(err.Error(), "Windows") {
+				t.Fatalf("expected Windows contract refusal, got %v", err)
+			}
+		})
+	}
+	for _, secondMember := range []string{"windows-amd64/bimeron.exe", "windows-amd64/BIMERON.EXE"} {
+		writeManifestArchive(t, amd64ZIP, "windows-amd64/bimeron.exe", executables["amd64"], secondMember)
+		if err := run(false); err == nil || !strings.Contains(err.Error(), "Windows") {
+			t.Fatalf("expected duplicate or ambiguous Windows contract refusal, got %v", err)
+		}
+	}
+	writeManifestArchive(t, amd64ZIP, "windows-amd64/bimeron.exe", executables["amd64"])
 	signature, err := os.ReadFile(filepath.Join(dir, "update-manifest.json.sig"))
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +156,7 @@ func TestManifestGenerationAndTamper(t *testing.T) {
 	if err := run(false); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bimeron-v0.1.0-beta.2-linux-arm64.zip"), []byte("tampered"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bimeron-v0.5.1-beta.2-linux-arm64.zip"), []byte("tampered"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(true); err == nil {
@@ -124,12 +167,7 @@ func TestManifestGenerationAndTamper(t *testing.T) {
 func TestStableManifestRejectsWrongKeyAndMissingArchive(t *testing.T) {
 	isolateSignerEnv(t)
 	dir := t.TempDir()
-	for _, platform := range []string{"windows", "linux"} {
-		for _, arch := range []string{"amd64", "arm64"} {
-			name := "bimeron-v0.5.0-" + platform + "-" + arch + ".zip"
-			writeManifestArchive(t, filepath.Join(dir, name), "fixture", []byte(name))
-		}
-	}
+	writeManifestArchives(t, dir, "v0.5.0")
 	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 	args := []string{"run", "../scripts/release-manifest.go", "-tag", "v0.5.0", "-dir", dir, "-compat", "compatibility.json"}
 	invoke := func(verify bool, public string) error {
@@ -200,12 +238,7 @@ func (e *commandError) Error() string { return e.cause.Error() + ": " + e.output
 func TestManifestSizeBound(t *testing.T) {
 	isolateSignerEnv(t)
 	dir := t.TempDir()
-	for _, platform := range []string{"windows", "linux"} {
-		for _, arch := range []string{"amd64", "arm64"} {
-			name := "bimeron-v0.12.34-beta.56-" + platform + "-" + arch + ".zip"
-			writeManifestArchive(t, filepath.Join(dir, name), "fixture", []byte(name))
-		}
-	}
+	writeManifestArchives(t, dir, "v0.12.34-beta.56")
 	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 	sign := func(compat string) (string, error) {
 		cmd := exec.Command("go", "run", "../scripts/release-manifest.go", "-tag", "v0.12.34-beta.56", "-dir", dir, "-compat", compat)
@@ -330,7 +363,7 @@ func TestReleaseScriptsRefuseTestKey(t *testing.T) {
 	}
 }
 
-func writeManifestArchive(t *testing.T, path, name string, content []byte) {
+func writeManifestArchive(t *testing.T, path, name string, content []byte, extraNames ...string) {
 	t.Helper()
 	file, err := os.Create(path)
 	if err != nil {
@@ -338,12 +371,14 @@ func writeManifestArchive(t *testing.T, path, name string, content []byte) {
 	}
 	defer file.Close()
 	archive := zip.NewWriter(file)
-	entry, err := archive.Create(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := entry.Write(content); err != nil {
-		t.Fatal(err)
+	for _, member := range append([]string{name}, extraNames...) {
+		entry, err := archive.Create(member)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(content); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := archive.Close(); err != nil {
 		t.Fatal(err)
