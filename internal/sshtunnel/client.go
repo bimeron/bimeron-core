@@ -41,6 +41,9 @@ type Client struct {
 	ssh  *ssh.Client
 	once sync.Once
 }
+
+func (c *Client) RemoteAddr() net.Addr { return c.ssh.RemoteAddr() }
+
 type streamConn struct {
 	net.Conn
 	closeWrite func() error

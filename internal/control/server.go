@@ -60,6 +60,8 @@ type MSICoreUpdateCoordinator struct {
 }
 
 type Response struct {
+	EndpointPingVersion       int                       `json:"endpoint_ping_version,omitempty"`
+	EndpointPing              *endpointPingResult       `json:"endpoint_ping,omitempty"`
 	DiagnosticReportJobID     string                    `json:"diagnostic_report_job_id,omitempty"`
 	DiagnosticReportAvailable bool                      `json:"diagnostic_report_available,omitempty"`
 	DiagnosticWarning         map[string]any            `json:"diagnostic_warning,omitempty"`
@@ -122,6 +124,7 @@ type statsSnapshotProvider interface {
 }
 
 type Server struct {
+	endpointPingBusy         atomic.Bool
 	diagnostics              *diagnosticService
 	ikeGeneration            uint64
 	ikeDisabled              bool
@@ -593,6 +596,10 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	var header struct {
 		Command string `json:"command"`
 	}
+	if json.Unmarshal(line, &header) == nil && header.Command == "endpoint_ping" {
+		s.writeResponse(c, s.endpointPing(ctx, line))
+		return
+	}
 	if s.diagnostics != nil && !s.foreground && json.Unmarshal(line, &header) == nil && strings.HasPrefix(header.Command, "diagnostic_") {
 		answer := s.diagnostics.request(s, c, line)
 		s.writeResponse(c, answer)
@@ -624,6 +631,9 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		answer = s.dispatch(ctx, r)
 	}
 	closeAccepted := answer.closeAccepted
+	if r.Command == "hello" && answer.Error == "" && s.endpointPingSupported() {
+		answer.EndpointPingVersion = 1
+	}
 	if r.Command == "hello" && answer.Error == "" && s.diagnostics != nil && !s.foreground && s.diagnostics.owner(c) {
 		s.diagnostics.mu.Lock()
 		answer.DiagnosticReportAvailable = s.diagnostics.last != nil

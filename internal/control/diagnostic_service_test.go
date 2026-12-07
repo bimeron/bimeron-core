@@ -260,6 +260,26 @@ func TestDiagnosticPingDropsChangedBinding(t *testing.T) {
 	}
 }
 
+func TestDiagnosticPingKeepsTCPMeasurement(t *testing.T) {
+	_, base := guardServer()
+	base.state = core.Connected
+	base.info = &core.SessionInfo{ID: "session", Mode: "vpn", Active: true}
+	engine := &diagnosticPingEngine{base, make(chan struct{}), make(chan struct{})}
+	close(engine.finish)
+	server := NewServer(engine)
+	server.instance = "instance"
+	if err := server.ConfigureServiceDiagnostics(t.Context(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }}); err != nil {
+		t.Fatal(err)
+	}
+	request := []byte(`{"version":1,"id":"probe","command":"diagnostic_ping","instance":"instance","session":"session","attempt":0}`)
+	response := server.diagnostics.request(server, nil, request)
+	if response.Error != "" || response.EndpointPing != nil ||
+		response.Ping["method"] != "tcp_connect" || response.Ping["outcome"] != "measured" ||
+		response.Ping["node"] != "192.0.2.1:443" || response.Ping["elapsed_ms"] == nil {
+		t.Fatalf("legacy diagnostic ping changed: %+v", response)
+	}
+}
+
 func TestDiagnosticInterruptedJobPreservesLastReport(t *testing.T) {
 	s, e := guardServer()
 	s.ConfigureServiceDiagnostics(context.Background(), ServiceDiagnosticsConfig{Owner: func(net.Conn) bool { return true }})

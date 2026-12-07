@@ -653,3 +653,26 @@ When an authenticated service-owner client has an active packet VPN, hello adver
 An owner can retrieve a completed report after disconnecting. When a report exists, hello includes `diagnostic_report_available` and `diagnostic_report_job_id`. Request `diagnostic_report` with the current service instance and no job ID for the last terminal report. Supply the snapshot's job ID for the current or interrupted operation. If a service restart interrupts a newer operation, the previous completed report remains accessible. Read successive pages using the returned job ID and cursor. A changed revision requires restarting pagination.
 
 A `diagnostic_changed` event requests a fresh snapshot. A snapshot may include `diagnostic_warning` with its instance, session, attempt, observed_at and code. The service considers two recent runtime DNS failures from the same binding before confirming a local allocation failure with fresh UDP binds. Port inventory runs only on a confirmed allocation failure during an explicit check.
+
+## VPN endpoint Echo
+
+Windows and Linux Core advertise `endpoint_ping_version: 1` in `hello`.
+Clients use the current instance, session, and attempt and send
+`{"version":1,"id":"probe","command":"endpoint_ping","instance":"…","session":"…","attempt":1}`.
+Foreground requests also carry the usual installation identity.
+
+The response contains `endpoint_ping` with `instance`, `session`, `attempt` and
+`outcome`. A `measured` result includes nonnegative integer `elapsed_us`,
+measured on the monotonic clock between the send and receipt of the matching
+Echo Reply. Values from 0 through 999 represent less than one millisecond.
+`timeout` means the request was sent and no matching reply arrived by the
+three-second deadline. `unavailable` covers an overlapping request,
+an ambiguous endpoint, or a socket or path failure. A changed connection
+generation returns `error: "stale_binding"` without a measurement.
+
+The operation uses the session's resolved transport peer and the outbound
+interface selected by Core. IPv4 and IPv6 Echo Replies must match the peer,
+type, identifier, sequence, and random payload. Core keeps the installed
+kill-switch rules in effect. Existing TCP diagnostics retain their original
+wire format. Clients can identify older Core builds by the absence of
+`endpoint_ping_version`.

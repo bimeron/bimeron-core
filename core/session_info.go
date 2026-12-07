@@ -28,6 +28,7 @@ type SessionInfo struct {
 }
 
 type sessionEndpoints struct {
+	echo                       *endpointEcho
 	facts                      func(context.Context, string) map[string]string
 	tcp, udp, tcpName, udpName string
 	ping                       func(context.Context) error

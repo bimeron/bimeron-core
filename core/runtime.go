@@ -39,6 +39,7 @@ type platform interface {
 	Open(context.Context, SessionConfig, *flowRouter, func(string, string)) (link, error)
 }
 type networkPath struct {
+	echo      func(*net.IPConn, string) (func([]byte) bool, error)
 	sshPrompt sshtunnel.Prompt
 	identity  string
 	dialer    net.Dialer
@@ -328,6 +329,15 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 		return nil, nil, nil, nil, fault("transport_check_failed", true)
 	}
 	if c.endpointChanged != nil {
+		echoEndpoints := endpoints
+		switch client := tcp.(type) {
+		case *wireguard.Client:
+			address := client.Endpoint().String()
+			echoEndpoints = sessionEndpoints{tcp: address, udp: address}
+		case *sshtunnel.Client:
+			echoEndpoints = sessionEndpoints{tcp: client.RemoteAddr().String()}
+		}
+		endpoints.echo = newEndpointEcho(lifetime, path, echoEndpoints, p)
 		policy := c.Policy.Config()
 		allowTLS := p.Type != "wireguard" && policy.Default == routing.Proxy && len(policy.Rules) == 0
 		resolver := vpn.DNSResolver{DoH: doh, TCP: tcp, UDP: udp, Servers: c.DNS, DisableIPv6: c.DisableIPv6}
