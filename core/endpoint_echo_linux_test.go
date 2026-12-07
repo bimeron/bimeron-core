@@ -80,6 +80,14 @@ func TestLinuxEndpointEcho(t *testing.T) {
 		t.Logf("matched echo reply in %v", elapsed)
 	}
 	checkReply()
+	if kernelHasIPv6() {
+		run("", "ip", "-6", "address", "add", "fd77::1/64", "dev", "echo-out", "nodad")
+		inPeer("ip", "-6", "address", "add", "fd77::2/64", "dev", "echo-peer", "nodad")
+		ipv4 := probe.ip
+		probe.ip = netip.MustParseAddr("fd77::2")
+		checkReply()
+		probe.ip = ipv4
+	}
 	firewall, err := linuxnet.Firewall("Bimeron", nil, false, false)
 	if err != nil {
 		t.Fatal(err)
