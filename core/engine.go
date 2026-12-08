@@ -201,6 +201,7 @@ type Engine struct {
 	runResult   *runResult
 	cancel      context.CancelFunc
 	active      bool
+	onIdle      func() // called under mu after the run releases its resources
 	factory     func(SessionConfig) backend
 	lastReport  map[string]time.Time
 	stats       *telemetry.Counters
@@ -743,6 +744,9 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 		r.err = result
 		e.active = false
 		e.cancel()
+		if e.onIdle != nil && !handover && !e.exiting {
+			e.onIdle()
+		}
 		close(r.done)
 	}()
 	if err := e.maintenanceBarrier(); err != nil {

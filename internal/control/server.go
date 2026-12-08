@@ -159,6 +159,7 @@ type Server struct {
 	MSICoreUpdateCoordinator *MSICoreUpdateCoordinator
 	// WintunAdapterMode is wired only on the installed Windows service pipe.
 	WintunAdapterMode func(string) (string, error)
+	OnServe           func(context.Context)
 	// command protects the prepare_update hold for the next service stop.
 	hold *updateHold
 	// PeerProcess, when set, watches the process at the other end of a
@@ -265,6 +266,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) (result error) {
 			panic(p)
 		}
 	}()
+	if s.OnServe != nil {
+		s.OnServe(ctx)
+	}
 	slots := make(chan struct{}, 32)
 	workers.Add(1)
 	go func() {

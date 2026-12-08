@@ -98,15 +98,23 @@ type wintunPreparation struct {
 // The Engine serializes VPN runs. The mutex also covers service settings and
 // startup preparation, which can run while the pipe accepts connections.
 type ServiceWintun struct {
+	engine *Engine
+	// Preparation configuration is guarded by engine.mu.
+	ctx    context.Context
+	report func(time.Duration, error)
+	create func() (*ownedWintun, error)
+
 	mu        sync.Mutex
 	mode      string
 	adapter   *ownedWintun
 	preparing *wintunPreparation
+	closed    bool
 }
 
 func NewWindowsServiceEngine(options Options, mode string) (*Engine, *ServiceWintun) {
 	e := New(options)
-	w := &ServiceWintun{mode: mode}
+	w := &ServiceWintun{engine: e, mode: mode, create: prepareIdleWintun}
+	e.onIdle = w.prepareLocked
 	e.factory = func(c SessionConfig) backend {
 		b := newBackend(c)
 		if vpn, ok := b.(*vpnBackend); ok {
@@ -143,42 +151,78 @@ func (w *ServiceWintun) SetMode(mode string, save func(string) error) error {
 		return errors.New("invalid Wintun adapter mode")
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if err := save(mode); err != nil {
+		w.mu.Unlock()
 		return err
 	}
 	w.mode = mode
+	w.mu.Unlock()
+	if mode == WintunPrecreate {
+		w.engine.mu.Lock()
+		w.prepareLocked()
+		w.engine.mu.Unlock()
+	}
 	return nil
 }
 
-func (w *ServiceWintun) Prepare(report func(time.Duration, error)) {
+func (w *ServiceWintun) Prepare(ctx context.Context, report func(time.Duration, error)) {
+	w.engine.mu.Lock()
+	defer w.engine.mu.Unlock()
+	w.ctx, w.report = ctx, report
+	w.prepareLocked()
+}
+
+// Holding engine.mu makes publishing the preparation atomic with admitting Start.
+func (w *ServiceWintun) prepareLocked() {
+	if w.engine.active || w.engine.exiting || w.ctx == nil || w.ctx.Err() != nil {
+		return
+	}
 	w.mu.Lock()
-	if w.mode != WintunPrecreate || w.preparing != nil || w.adapter != nil {
+	if w.closed || w.mode != WintunPrecreate || w.preparing != nil || w.adapter != nil {
 		w.mu.Unlock()
 		return
 	}
 	attempt := &wintunPreparation{done: make(chan struct{})}
 	w.preparing = attempt
 	w.mu.Unlock()
+	report := w.report
 	go func() {
 		start := time.Now()
-		var owned *ownedWintun
-		var err error
-		if err = checkWintunDLL(); err == nil {
-			var guid windows.GUID
-			guid, err = windows.GenerateGUID()
-			if err == nil {
-				owned, err = createIdleWintun(guid)
-			}
+		owned, err := w.create()
+		w.engine.mu.Lock()
+		w.mu.Lock()
+		superseded := owned != nil && !w.closed && !w.engine.active && w.mode != WintunPrecreate
+		if superseded {
+			// Keep the preparation pending until the unused adapter is gone.
+			w.mu.Unlock()
+			w.engine.mu.Unlock()
+			err = owned.close()
+			owned = nil
+			w.engine.mu.Lock()
+			w.mu.Lock()
 		}
 		report(time.Since(start), err)
-		w.mu.Lock()
 		w.adapter = owned
 		attempt.err = err
-		close(attempt.done)
 		w.preparing = nil
 		w.mu.Unlock()
+		close(attempt.done)
+		if superseded && err == nil {
+			w.prepareLocked()
+		}
+		w.engine.mu.Unlock()
 	}()
+}
+
+func prepareIdleWintun() (*ownedWintun, error) {
+	if err := checkWintunDLL(); err != nil {
+		return nil, err
+	}
+	guid, err := windows.GenerateGUID()
+	if err != nil {
+		return nil, err
+	}
+	return createIdleWintun(guid)
 }
 
 func checkWintunDLL() error {
@@ -234,6 +278,9 @@ func (w *ServiceWintun) retain(owned *ownedWintun) {
 
 // Close is called when the server has drained and stopped its engine.
 func (w *ServiceWintun) Close() error {
+	w.mu.Lock()
+	w.closed = true
+	w.mu.Unlock()
 	_, err := w.take(context.Background(), WintunPerConnect)
 	return err
 }

@@ -215,7 +215,9 @@ The Windows service uses the saved adapter mode for Wintun VPN profiles.
 
 Without a saved preference, including after upgrade, the service uses
 `precreate`. A mode change during a VPN connection is saved for the next
-connection. A connection that arrives during preparation waits for that attempt.
+connection. Selecting `precreate` while idle starts preparation immediately.
+Selecting it during a connection starts preparation after teardown if an
+adapter is needed. A connection that arrives during preparation waits for that attempt.
 If preparation fails, a later connection can retry without restarting the service.
 Preparation creates the adapter without opening a packet session or configuring
 VPN addresses, DNS, or routes.

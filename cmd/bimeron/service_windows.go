@@ -169,16 +169,18 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 		}
 	}
 	if wintun != nil {
-		wintun.Prepare(func(elapsed time.Duration, err error) {
-			if log == nil {
-				return
-			}
-			if err != nil {
-				log.Warning(1, "wintun_adapter_prepare_failed")
-			} else {
-				log.Info(1, fmt.Sprintf("Wintun adapter prepared in %d ms", elapsed.Milliseconds()))
-			}
-		})
+		server.OnServe = func(serveCtx context.Context) {
+			wintun.Prepare(serveCtx, func(elapsed time.Duration, err error) {
+				if log == nil {
+					return
+				}
+				if err != nil {
+					log.Warning(1, "wintun_adapter_prepare_failed")
+				} else {
+					log.Info(1, fmt.Sprintf("Wintun adapter prepared in %d ms", elapsed.Milliseconds()))
+				}
+			})
+		}
 	}
 	go func() {
 		err := server.Serve(ctx, l)
