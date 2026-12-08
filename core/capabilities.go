@@ -15,6 +15,8 @@ type Capabilities struct {
 	WindowsNetworkObservationContract  int `json:"windows_network_observation_contract,omitempty"`
 	WindowsNetworkRouteDetailsContract int `json:"windows_network_route_details_contract,omitempty"`
 
+	WintunAdapterModes     int               `json:"wintun_adapter_modes,omitempty"`
+	WintunAdapterReset     int               `json:"wintun_adapter_reset,omitempty"`
 	XrayJSONSourceSyntax   int               `json:"xrayJsonSourceSyntax,omitempty"`
 	XrayJSONSubscription   int               `json:"xrayJsonSubscription,omitempty"`
 	MSICoreUpdateContract  int               `json:"msi_core_update_contract,omitempty"`

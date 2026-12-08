@@ -63,3 +63,4 @@ number.
 | 0043 | [WireGuard and AmneziaWG client upstream](0043-wireguard-amneziawg-client.md) |
 | 0044 | [Explicit DNS over HTTPS for captured VPN DNS](0044-explicit-https-dns.md) |
 | 0045 | [WireGuard Reserved bytes](0045-wireguard-reserved-bytes.md) |
+| 0046 | [Separate Windows Wintun adapters from packet sessions](0046-windows-wintun-lifetimes.md) |

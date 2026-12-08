@@ -80,9 +80,48 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	defer cancel()
 	done := make(chan error, 1)
 	hold := h.holdRecord()
-	engine := core.New(core.Options{ResidualProtection: true, UpdateHold: hold})
+	options := core.Options{ResidualProtection: true, UpdateHold: hold}
+	var engine *core.Engine
+	var wintun *core.ServiceWintun
+	if h.listen == nil {
+		mode, settingsErr := readWintunAdapterMode()
+		if settingsErr != nil && log != nil {
+			log.Warning(1, "wintun_adapter_mode_read_failed")
+		}
+		engine, wintun = core.NewWindowsServiceEngine(options, mode)
+	} else {
+		engine = core.New(options)
+	}
 	server := control.NewServer(engine)
 	server.EnableWindowsNetworkObservation()
+	if wintun != nil {
+		server.WintunAdapterStatus = wintun.AdapterStatus
+		server.ResetWintunAdapter = func(ctx context.Context, token string) string {
+			err := wintun.ResetAdapter(ctx, token)
+			switch {
+			case err == nil:
+				return ""
+			case errors.Is(err, core.ErrWintunAdapterChanged):
+				return "wintun_adapter_changed"
+			case ctx.Err() != nil:
+				return "session_stop_failed"
+			default:
+				return "cleanup_failed_run_recover"
+			}
+		}
+		server.WintunAdapterMode = func(mode string) (string, error) {
+			if mode == "" {
+				return wintun.Mode(), nil
+			}
+			if !core.ValidWintunAdapterMode(mode) {
+				return "", errors.New("invalid_request")
+			}
+			if err := wintun.SetMode(mode, saveWintunAdapterMode); err != nil {
+				return "", errors.New("storage_failed")
+			}
+			return mode, nil
+		}
+	}
 	if h.listen == nil {
 		path, storeErr := serviceDiagnosticStore(h.owner)
 		if storeErr == nil {
@@ -144,7 +183,27 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 			}
 		}
 	}
-	go func() { done <- server.Serve(ctx, l) }()
+	if wintun != nil {
+		server.OnServe = func(serveCtx context.Context) {
+			wintun.Prepare(serveCtx, func(elapsed time.Duration, err error) {
+				if log == nil {
+					return
+				}
+				if err != nil {
+					log.Warning(1, "wintun_adapter_prepare_failed")
+				} else {
+					log.Info(1, fmt.Sprintf("Wintun adapter prepared in %d ms", elapsed.Milliseconds()))
+				}
+			})
+		}
+	}
+	go func() {
+		err := server.Serve(ctx, l)
+		if wintun != nil {
+			err = errors.Join(err, wintun.Close())
+		}
+		done <- err
+	}()
 	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	changes <- status
 	if log != nil {
