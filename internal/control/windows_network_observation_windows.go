@@ -72,8 +72,8 @@ func (s *Server) EnableWindowsNetworkObservation() {
 			out, _ := cmd.Output()
 			result = decodeWindowsNetworkFacts(out)
 		}
-		result.Routes4 = windowsnet.ActiveSplitDefaultCount(windows.AF_INET)
-		result.Routes6 = windowsnet.ActiveSplitDefaultCount(windows.AF_INET6)
+		result.Routes4, result.RouteMatches4 = windowsnet.ActiveSplitDefaults(windows.AF_INET)
+		result.Routes6, result.RouteMatches6 = windowsnet.ActiveSplitDefaults(windows.AF_INET6)
 		// Prefer a result already available when PowerShell used the time budget.
 		select {
 		case result.ProtectionFilters = <-filters:

@@ -263,6 +263,20 @@ The `windows_network_observation` object contains independent facts:
 The facts are sampled independently. They establish neither ownership of a
 rule or route nor whether DNS or direct traffic can reach its destination.
 
+When `capabilities.windows_network_route_details_contract` is 1, the same
+observation request can also return `route_matches4` and `route_matches6`.
+Each present object has an `entries` array and a `complete` boolean.
+An entry has a CIDR `prefix`, a numeric Windows `interface_index`, and a
+numeric IP address string `next_hop`. An unspecified next hop (`0.0.0.0` or
+`::`) means the route is on-link. The interface index also identifies the
+interface for a link-local IPv6 next hop.
+
+An empty array with `complete: true` confirms zero matches. An absent object
+means details are unavailable. Each array contains at most 32 entries.
+`complete: false` means some matches were omitted due to that limit or
+unavailable entry details. The existing `routes4` and `routes6` fields
+retain their full counts, or `null` on read failure.
+
 `reconnect_now` and `kill_switch_hold` describe the recovery contract (see
 [Reconnect recovery and kill switch hold](#reconnect-recovery-and-kill-switch-hold));
 older cores omit them.

@@ -380,6 +380,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			c := core.PlatformCapabilities()
 			if s.observeWindowsNetwork != nil {
 				c.WindowsNetworkObservationContract = 1
+				c.WindowsNetworkRouteDetailsContract = 1
 			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.QueryRestore != nil {
@@ -426,6 +427,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			c := core.PlatformCapabilities()
 			if s.observeWindowsNetwork != nil {
 				c.WindowsNetworkObservationContract = 1
+				c.WindowsNetworkRouteDetailsContract = 1
 			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.QueryRestore != nil {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"bimeron/internal/windowsnet"
 )
 
 type windowsNetworkObservation struct {
@@ -12,6 +14,9 @@ type windowsNetworkObservation struct {
 	Routes4           *int   `json:"routes4"`
 	Routes6           *int   `json:"routes6"`
 	ProtectionFilters string `json:"protection_filters"`
+
+	RouteMatches4 *windowsnet.RouteMatches `json:"route_matches4,omitempty"`
+	RouteMatches6 *windowsnet.RouteMatches `json:"route_matches6,omitempty"`
 }
 
 func unknownWindowsNetwork() windowsNetworkObservation {
