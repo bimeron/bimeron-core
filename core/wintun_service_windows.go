@@ -103,17 +103,24 @@ type ServiceWintun struct {
 	ctx    context.Context
 	report func(time.Duration, error)
 	create func() (*ownedWintun, error)
+	remove func(*ownedWintun) error
 
-	mu        sync.Mutex
-	mode      string
-	adapter   *ownedWintun
-	preparing *wintunPreparation
-	closed    bool
+	mu         sync.Mutex
+	mode       string
+	adapter    *ownedWintun
+	live       *ownedWintun
+	preparing  *wintunPreparation
+	closed     bool
+	resetting  bool
+	suppress   bool
+	resetToken string
+	tokenRun   *runResult
+	tokenState string
 }
 
 func NewWindowsServiceEngine(options Options, mode string) (*Engine, *ServiceWintun) {
 	e := New(options)
-	w := &ServiceWintun{engine: e, mode: mode, create: prepareIdleWintun}
+	w := &ServiceWintun{engine: e, mode: mode, create: prepareIdleWintun, remove: (*ownedWintun).close}
 	e.onIdle = w.prepareLocked
 	e.factory = func(c SessionConfig) backend {
 		b := newBackend(c)
@@ -134,6 +141,13 @@ func (w *ServiceWintun) Mode() string {
 func (w *ServiceWintun) snapshot() (string, *wintunPreparation) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.mode, w.preparing
+}
+
+func (w *ServiceWintun) beginConnection() (string, *wintunPreparation) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.suppress = false
 	return w.mode, w.preparing
 }
 
@@ -178,7 +192,7 @@ func (w *ServiceWintun) prepareLocked() {
 		return
 	}
 	w.mu.Lock()
-	if w.closed || w.mode != WintunPrecreate || w.preparing != nil || w.adapter != nil {
+	if w.closed || w.resetting || w.suppress || w.mode != WintunPrecreate || w.preparing != nil || w.adapter != nil {
 		w.mu.Unlock()
 		return
 	}
@@ -248,6 +262,7 @@ func (w *ServiceWintun) take(ctx context.Context, mode string) (*ownedWintun, er
 	}
 	owned := w.adapter
 	w.adapter = nil
+	w.resetToken = ""
 	w.mu.Unlock()
 	if owned != nil && mode == WintunPerConnect {
 		return nil, owned.close()
@@ -270,10 +285,15 @@ func (p *wintunPreparation) wait(ctx context.Context, mode string) error {
 	}
 }
 
-func (w *ServiceWintun) retain(owned *ownedWintun) {
+func (w *ServiceWintun) retain(owned *ownedWintun) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.suppress {
+		return false
+	}
 	w.adapter = owned
+	w.resetToken = ""
+	return true
 }
 
 // Close is called when the server has drained and stopped its engine.

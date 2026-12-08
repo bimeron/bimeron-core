@@ -59,7 +59,7 @@ func (p *windowsPlatform) Acquire(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	if p.wintun != nil {
-		p.wintunMode, p.wintunPrepare = p.wintun.snapshot()
+		p.wintunMode, p.wintunPrepare = p.wintun.beginConnection()
 	}
 	release, err := windowsnet.Acquire()
 	if err != nil {
@@ -155,10 +155,10 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	var guid windows.GUID
 	var index int
 	var endpoint netstack.LinkEndpoint
+	var adapter *ownedWintun
 	canRetain := p.wintunMode != WintunPerConnect
 	renameOnSetup := false
 	if p.wintun != nil {
-		var adapter *ownedWintun
 		adapter, err = p.wintun.take(ctx, p.wintunMode)
 		if err != nil {
 			return nil, err
@@ -177,8 +177,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 			report("adapter_create_timing", fmt.Sprintf("Wintun adapter created in %d ms", time.Since(start).Milliseconds()))
 		}
 		owned.add(func() error {
-			if canRetain {
-				p.wintun.retain(adapter)
+			if canRetain && p.wintun.retain(adapter) {
 				return nil
 			}
 			return adapter.close()
@@ -309,6 +308,13 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	}
 	report("network_setup_timing", fmt.Sprintf("Windows setup: interface %d ms, addresses %d ms, DNS %d ms, routes %d ms, NRPT %d ms, cache %d ms", timing.InterfaceMs, timing.AddressesMs, timing.DNSMs, timing.RoutesMs, timing.NRPTMs, timing.CacheMs))
 	p.wintunGUID = guid
+	if adapter != nil {
+		p.wintun.setLive(adapter)
+		owned.add(func() error {
+			p.wintun.setLive(nil)
+			return nil
+		})
+	}
 	return owned, nil
 }
 

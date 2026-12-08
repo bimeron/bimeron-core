@@ -221,6 +221,22 @@ in-memory preference. After a lost set reply, call get to recover the saved valu
 When the capability is absent on an older Windows SCM service, its behavior is
 equivalent to `per_connect`.
 
+#### Reset the owned Windows Wintun adapter
+
+The installed Windows service advertises `capabilities.wintun_adapter_reset: 1`.
+`get_wintun_adapter_status` returns a top-level `wintun_adapter_state` of
+`absent`, `idle`, `active`, or `busy`. Only `idle` and `active` include a
+`wintun_adapter_token`. Send that token with `reset_wintun_adapter` after any
+user confirmation. Keep the original token if status changes while confirmation
+is open. The service rejects stale or foreign confirmations with
+`wintun_adapter_changed`.
+
+An idle reset releases the owned adapter. An active reset stops the confirmed
+VPN run and completes normal cleanup before returning success. The reset reply
+uses the standard envelope. Refresh adapter status after every outcome.
+Reset leaves the selected mode in place and suppresses preparation until the
+next Wintun connection or service restart.
+
 ### Windows readiness pipe
 
 `CallServiceReadiness` requires `GetNamedPipeServerProcessId` to match the

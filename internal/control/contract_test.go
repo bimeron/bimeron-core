@@ -59,6 +59,39 @@ func TestWintunAdapterModeContract(t *testing.T) {
 	}
 }
 
+func TestWintunAdapterResetContract(t *testing.T) {
+	s := NewServer(&fakeEngine{})
+	call := func(command, token string) Response {
+		return s.dispatch(context.Background(), Request{Version: Version, ID: "desktop", Command: command, WintunAdapterToken: token})
+	}
+	if a := call("get_wintun_adapter_status", ""); a.Error != "unknown_command" {
+		t.Fatal(a)
+	}
+	s.WintunAdapterStatus = func() (string, string) { return "active", "confirmation" }
+	s.ResetWintunAdapter = func(_ context.Context, token string) string {
+		if token != "confirmation" {
+			return "wintun_adapter_changed"
+		}
+		return ""
+	}
+	if a := call("hello", ""); a.Capabilities == nil || a.Capabilities.WintunAdapterReset != 1 {
+		t.Fatal(a)
+	}
+	a := call("get_wintun_adapter_status", "")
+	if a.Error != "" || a.WintunAdapterState != "active" || a.WintunAdapterToken != "confirmation" || a.ID != "desktop" || a.Instance != s.instance {
+		t.Fatal(a)
+	}
+	if a := call("reset_wintun_adapter", ""); a.Error != "invalid_request" {
+		t.Fatal(a)
+	}
+	if a := call("reset_wintun_adapter", "foreign"); a.Error != "wintun_adapter_changed" {
+		t.Fatal(a)
+	}
+	if a := call("reset_wintun_adapter", "confirmation"); a.Error != "" || a.WintunAdapterState != "" || a.WintunAdapterToken != "" {
+		t.Fatal(a)
+	}
+}
+
 func TestHandshakeIdentityAndCorrelation(t *testing.T) {
 	s := NewServer(&fakeEngine{})
 	a := s.dispatch(context.Background(), Request{Version: Version, Command: "hello", ID: "gui-1"})

@@ -94,6 +94,20 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	}
 	server := control.NewServer(engine)
 	if wintun != nil {
+		server.WintunAdapterStatus = wintun.AdapterStatus
+		server.ResetWintunAdapter = func(ctx context.Context, token string) string {
+			err := wintun.ResetAdapter(ctx, token)
+			switch {
+			case err == nil:
+				return ""
+			case errors.Is(err, core.ErrWintunAdapterChanged):
+				return "wintun_adapter_changed"
+			case ctx.Err() != nil:
+				return "session_stop_failed"
+			default:
+				return "cleanup_failed_run_recover"
+			}
+		}
 		server.WintunAdapterMode = func(mode string) (string, error) {
 			if mode == "" {
 				return wintun.Mode(), nil

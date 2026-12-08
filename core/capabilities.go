@@ -13,6 +13,7 @@ import (
 // A GUI should read these instead of assuming feature parity across targets.
 type Capabilities struct {
 	WintunAdapterModes     int               `json:"wintun_adapter_modes,omitempty"`
+	WintunAdapterReset     int               `json:"wintun_adapter_reset,omitempty"`
 	XrayJSONSourceSyntax   int               `json:"xrayJsonSourceSyntax,omitempty"`
 	XrayJSONSubscription   int               `json:"xrayJsonSubscription,omitempty"`
 	MSICoreUpdateContract  int               `json:"msi_core_update_contract,omitempty"`

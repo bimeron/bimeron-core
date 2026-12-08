@@ -85,6 +85,55 @@ func TestLiveWintunProfileAliasMTUAndConflict(t *testing.T) {
 	}
 }
 
+func TestLiveWintunIdleResetReplacesGUID(t *testing.T) {
+	if os.Getenv("BIMERON_WINTUN_LIVE") != "1" {
+		t.Skip("set BIMERON_WINTUN_LIVE=1 in an elevated session with wintun.dll next to the test binary")
+	}
+	original, err := prepareIdleWintun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, service := NewWindowsServiceEngine(Options{}, WintunPrecreate)
+	service.adapter = original
+	t.Cleanup(func() {
+		if err := service.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	service.Prepare(ctx, func(time.Duration, error) {})
+	state, token := service.AdapterStatus()
+	if state != "idle" || token == "" {
+		t.Fatal("owned adapter unavailable")
+	}
+	if err := service.ResetAdapter(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := service.AdapterStatus(); state != "absent" {
+		t.Fatalf("adapter recreated after reset: %s", state)
+	}
+	service.beginConnection()
+	guid, err := requestedWintunGUID(idleWintunAlias(original.guid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := createIdleWintun(guid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !service.retain(next) {
+		_ = next.close()
+		t.Fatal("next connection could not retain the adapter")
+	}
+	if next.guid == original.guid {
+		t.Fatal("next connection reused the reset GUID")
+	}
+	if err := service.ResetAdapter(ctx, token); !errors.Is(err, ErrWintunAdapterChanged) {
+		t.Fatalf("original token accepted on the replacement: %v", err)
+	}
+}
+
 func TestLiveWintunAdapterOutlivesPacketSessions(t *testing.T) {
 	if os.Getenv("BIMERON_WINTUN_LIVE") != "1" {
 		t.Skip("set BIMERON_WINTUN_LIVE=1 in an elevated session with wintun.dll next to the test binary")

@@ -580,6 +580,13 @@ func (e *Engine) markAbandonLocked() {
 func (e *Engine) Stop(ctx context.Context) error {
 	e.lifecycle.Lock()
 	e.mu.Lock()
+	r := e.stopLocked()
+	e.mu.Unlock()
+	e.lifecycle.Unlock()
+	return waitStopped(ctx, r)
+}
+
+func (e *Engine) stopLocked() *runResult {
 	if e.active {
 		e.stopRequested = true
 		e.cancel()
@@ -589,9 +596,10 @@ func (e *Engine) Stop(ctx context.Context) error {
 			e.emitLocked("state", string(Stopping))
 		}
 	}
-	r := e.runResult
-	e.mu.Unlock()
-	e.lifecycle.Unlock()
+	return e.runResult
+}
+
+func waitStopped(ctx context.Context, r *runResult) error {
 	if r == nil {
 		return nil
 	}
