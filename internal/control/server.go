@@ -60,6 +60,8 @@ type MSICoreUpdateCoordinator struct {
 }
 
 type Response struct {
+	WindowsNetworkObservation *windowsNetworkObservation `json:"windows_network_observation,omitempty"`
+
 	EndpointPingVersion       int                       `json:"endpoint_ping_version,omitempty"`
 	EndpointPing              *endpointPingResult       `json:"endpoint_ping,omitempty"`
 	DiagnosticReportJobID     string                    `json:"diagnostic_report_job_id,omitempty"`
@@ -124,6 +126,9 @@ type statsSnapshotProvider interface {
 }
 
 type Server struct {
+	observeWindowsNetwork         func(context.Context) windowsNetworkObservation
+	windowsNetworkObservationBusy atomic.Bool
+
 	endpointPingBusy         atomic.Bool
 	diagnostics              *diagnosticService
 	ikeGeneration            uint64
@@ -373,6 +378,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			answer.DaemonSessionGuards = !s.foreground
 			c := core.PlatformCapabilities()
+			if s.observeWindowsNetwork != nil {
+				c.WindowsNetworkObservationContract = 1
+			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
@@ -416,6 +424,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			}
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			c := core.PlatformCapabilities()
+			if s.observeWindowsNetwork != nil {
+				c.WindowsNetworkObservationContract = 1
+			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
@@ -598,6 +609,10 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	}
 	if json.Unmarshal(line, &header) == nil && header.Command == "endpoint_ping" {
 		s.writeResponse(c, s.endpointPing(ctx, line))
+		return
+	}
+	if header.Command == "observe_windows_network" {
+		s.writeResponse(c, s.windowsNetworkObservation(ctx, line))
 		return
 	}
 	if s.diagnostics != nil && !s.foreground && json.Unmarshal(line, &header) == nil && strings.HasPrefix(header.Command, "diagnostic_") {

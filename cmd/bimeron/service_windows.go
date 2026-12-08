@@ -82,6 +82,7 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	hold := h.holdRecord()
 	engine := core.New(core.Options{ResidualProtection: true, UpdateHold: hold})
 	server := control.NewServer(engine)
+	server.EnableWindowsNetworkObservation()
 	if h.listen == nil {
 		path, storeErr := serviceDiagnosticStore(h.owner)
 		if storeErr == nil {

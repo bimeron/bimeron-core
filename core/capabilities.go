@@ -12,6 +12,8 @@ import (
 // Capabilities describes what the current build supports on this platform.
 // A GUI should read these instead of assuming feature parity across targets.
 type Capabilities struct {
+	WindowsNetworkObservationContract int `json:"windows_network_observation_contract,omitempty"`
+
 	XrayJSONSourceSyntax   int               `json:"xrayJsonSourceSyntax,omitempty"`
 	XrayJSONSubscription   int               `json:"xrayJsonSubscription,omitempty"`
 	MSICoreUpdateContract  int               `json:"msi_core_update_contract,omitempty"`
