@@ -32,12 +32,15 @@ type Snapshot struct {
 	DNS       []string `json:"dns"`
 }
 type Config struct {
-	Action string   `json:"action"`
-	Name   string   `json:"name"`
-	Tag    string   `json:"tag"`
-	Index  int      `json:"index"`
-	MTU    int      `json:"mtu"`
-	DNS    []string `json:"dns,omitempty"`
+	Action        string   `json:"action"`
+	Name          string   `json:"name"`
+	Tag           string   `json:"tag"`
+	Index         int      `json:"index"`
+	MTU           int      `json:"mtu"`
+	DNS           []string `json:"dns,omitempty"`
+	AdapterGUID   string   `json:"adapterGuid,omitempty"`
+	RenameAdapter bool     `json:"renameAdapter,omitempty"`
+	InitialAlias  string   `json:"initialAlias,omitempty"`
 	// GUID, when set, is the interface GUID of the created tunnel adapter;
 	// setup refuses an Index that belongs to another interface.
 	GUID windows.GUID `json:"-"`
@@ -160,12 +163,33 @@ func Inspect(ctx context.Context, name string) (Snapshot, error) {
 	return Observe(ctx, name, true)
 }
 func Observe(ctx context.Context, name string, startup bool) (Snapshot, error) {
+	return ObserveWithIdleAdapter(ctx, name, startup, windows.GUID{}, false)
+}
+
+func ObserveWithIdleAdapter(ctx context.Context, name string, startup bool, idle windows.GUID, rename bool) (Snapshot, error) {
 	if startup {
-		if _, err := run(ctx, Config{Action: "inspect", Name: name}); err != nil {
+		c := Config{Action: "inspect", Name: name, RenameAdapter: rename}
+		if idle != (windows.GUID{}) {
+			c.AdapterGUID = idle.String()
+		}
+		if rename {
+			if _, err := reclaimStaleTunnel(name, idle); err != nil {
+				return Snapshot{}, ErrTunnelNameTaken
+			}
+		}
+		if _, err := run(ctx, c); err != nil {
 			return Snapshot{}, err
 		}
 	}
-	return nativeObserve(ctx, name, startup)
+	return nativeObserve(ctx, name, startup, idle)
+}
+
+func RenameTunnel(ctx context.Context, guid windows.GUID, name string) error {
+	if _, err := reclaimStaleTunnel(name, guid); err != nil {
+		return ErrTunnelNameTaken
+	}
+	_, err := run(ctx, Config{Action: "rename", AdapterGUID: guid.String(), Name: name})
+	return err
 }
 func Configure(ctx context.Context, c Config) (SetupTiming, error) {
 	if err := ctx.Err(); err != nil {

@@ -207,6 +207,30 @@ func TestSetupRejectsAdapterNameMismatchBeforeMutation(t *testing.T) {
 	}
 }
 
+func TestInspectRenamesOnlyTheOwnedIdleAdapter(t *testing.T) {
+	const guid = "{10000000-2000-3000-4000-500000000001}"
+	body := `
+ $global:rules = @()
+ $global:target = [pscustomobject]@{Name='Idle';InterfaceGuid='` + guid + `'}
+ $global:foreign = [pscustomobject]@{Name='Bimeron';InterfaceGuid='{10000000-2000-3000-4000-500000000002}'}
+ function Get-NetAdapter { param([switch]$IncludeHidden); @($global:target,$global:foreign) }
+ function Rename-NetAdapter {
+   param($InputObject,$NewName,[switch]$Confirm)
+   $InputObject.Name = $NewName
+ }
+ function Invoke-Inspection { & {` + script + `} }
+ $caught = $false
+ try { $null = Invoke-Inspection } catch { $caught = $_.Exception.Message -like 'Tunnel name is already in use*' }
+ $unchanged = $global:target.Name -eq 'Idle'
+ $global:foreign.Name = 'Foreign'
+ $null = Invoke-Inspection
+ @{caught=$caught;unchanged=$unchanged;owned=$global:target.Name;foreign=$global:foreign.Name} | ConvertTo-Json -Compress`
+	r := mocked(t, Config{Action: "inspect", Name: "Bimeron", AdapterGUID: guid, RenameAdapter: true}, body)
+	if r["caught"] != true || r["unchanged"] != true || r["owned"] != "Bimeron" || r["foreign"] != "Foreign" {
+		t.Fatalf("startup did not restrict the rename to the owned adapter: %v", r)
+	}
+}
+
 // The Group Policy NRPT key, even without rules, makes Windows ignore the
 // session's local rule: inspect refuses to start, after recovering stale
 // Bimeron rules.

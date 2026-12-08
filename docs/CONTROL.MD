@@ -202,6 +202,41 @@ new owner. `bimeron version -daemon` sends its request only after these checks,
 so it reports `control_server_untrusted` for such a service instead of its
 version. Core does not show the version that an unverified endpoint claims.
 
+#### Wintun adapter mode
+
+An installed Windows service advertises `capabilities.wintun_adapter_modes: 1`
+in `hello` and `capabilities`. Send these version 1 commands on the service pipe.
+
+```json
+{"version":1,"id":"read-mode","command":"get_wintun_adapter_mode"}
+{"version":1,"id":"write-mode","command":"set_wintun_adapter_mode","wintun_adapter_mode":"first_connect"}
+```
+
+Both replies include the standard `version`, `id`, `instance`, and `status`
+fields. A successful reply also includes the saved `wintun_adapter_mode`, one
+of `precreate`, `first_connect`, or `per_connect`. Ordinary `status` polling
+omits this field. Invalid values return `invalid_request`. A registry write
+failure returns `storage_failed` and preserves the previous
+in-memory preference. After a lost set reply, call get to recover the saved value.
+When the capability is absent on an older Windows SCM service, its behavior is
+equivalent to `per_connect`.
+
+#### Reset the owned Windows Wintun adapter
+
+The installed Windows service advertises `capabilities.wintun_adapter_reset: 1`.
+`get_wintun_adapter_status` returns a top-level `wintun_adapter_state` of
+`absent`, `idle`, `active`, or `busy`. Only `idle` and `active` include a
+`wintun_adapter_token`. Send that token with `reset_wintun_adapter` after any
+user confirmation. Keep the original token if status changes while confirmation
+is open. The service rejects stale or foreign confirmations with
+`wintun_adapter_changed`.
+
+An idle reset releases the owned adapter. An active reset stops the confirmed
+VPN run and completes normal cleanup before returning success. The reset reply
+uses the standard envelope. Refresh adapter status after every outcome.
+Reset leaves the selected mode in place and suppresses preparation until the
+next Wintun connection or service restart.
+
 ### Windows readiness pipe
 
 `CallServiceReadiness` requires `GetNamedPipeServerProcessId` to match the

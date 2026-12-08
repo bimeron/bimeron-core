@@ -290,6 +290,11 @@
       "en": "The held VPN profile or its protection changed. Check the current connection status before trying to recover.",
       "ru": "The held VPN profile or its protection changed. Check the current connection status before trying to recover."
     },
+    "wintun_adapter_changed": {
+      "kind": "control",
+      "en": "The VPN adapter changed. Refresh its status before trying again.",
+      "ru": "The VPN adapter changed. Refresh its status before trying again."
+    },
     "unsupported_protocol": {
       "kind": "control",
       "en": "The application and its VPN core are different versions. Update or reinstall the application.",

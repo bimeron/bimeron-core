@@ -69,7 +69,15 @@ func nativeBegin(c Config) error {
 	if err := windows.GetIfEntry2Ex(windows.MibIfTableNormalWithoutStatistics, &adapter); err != nil {
 		return err
 	}
-	if windows.UTF16ToString(adapter.Alias[:]) != c.Name || c.GUID != (windows.GUID{}) && adapter.InterfaceGuid != c.GUID {
+	expectedAlias := c.Name
+	if c.RenameAdapter {
+		// Setup will rename this adapter by GUID before configuring DNS.
+		if c.InitialAlias == "" || c.GUID == (windows.GUID{}) {
+			return fmt.Errorf("missing identity for tunnel rename")
+		}
+		expectedAlias = c.InitialAlias
+	}
+	if windows.UTF16ToString(adapter.Alias[:]) != expectedAlias || c.GUID != (windows.GUID{}) && adapter.InterfaceGuid != c.GUID {
 		return fmt.Errorf("tunnel adapter identity changed")
 	}
 	ownedNative.Lock()
