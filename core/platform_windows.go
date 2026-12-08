@@ -277,6 +277,9 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	if p.wintun != nil {
 		nc.AdapterGUID = guid.String()
 		nc.RenameAdapter = renameOnSetup
+		if renameOnSetup {
+			nc.InitialAlias = idleWintunAlias(guid)
+		}
 	}
 	// Register rollback BEFORE setup. It uses an independent timeout after Ctrl+C.
 	owned.add(func() error {

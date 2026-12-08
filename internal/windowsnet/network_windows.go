@@ -40,6 +40,7 @@ type Config struct {
 	DNS           []string `json:"dns,omitempty"`
 	AdapterGUID   string   `json:"adapterGuid,omitempty"`
 	RenameAdapter bool     `json:"renameAdapter,omitempty"`
+	InitialAlias  string   `json:"initialAlias,omitempty"`
 	// GUID, when set, is the interface GUID of the created tunnel adapter;
 	// setup refuses an Index that belongs to another interface.
 	GUID windows.GUID `json:"-"`

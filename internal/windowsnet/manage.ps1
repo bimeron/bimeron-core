@@ -10,6 +10,7 @@ function Rename-OwnedAdapter {
     $guid = [guid]$taskConfig.adapterGuid
     $adapter = @($adapters | Where-Object { [guid]$_.InterfaceGuid -eq $guid })
     if ($adapter.Count -ne 1) { throw 'Tunnel adapter identity changed.' }
+    if ($taskConfig.initialAlias -and $adapter[0].Name -cne $taskConfig.initialAlias) { throw 'Tunnel adapter identity changed.' }
     if (@($adapters | Where-Object { $_.Name -eq $taskConfig.name -and [guid]$_.InterfaceGuid -ne $guid }).Count -gt 0) { throw 'Tunnel name is already in use.' }
     if ($adapter[0].Name -cne $taskConfig.name) {
         Rename-NetAdapter -InputObject $adapter[0] -NewName $taskConfig.name -Confirm:$false -ErrorAction Stop
