@@ -5,6 +5,16 @@ function Remove-OwnedDns($tag) {
     $rules = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -eq $tag })
     foreach ($rule in $rules) { Remove-DnsClientNrptRule -Name $rule.Name -Force -ErrorAction Stop }
 }
+function Rename-OwnedAdapter {
+    $adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
+    $guid = [guid]$taskConfig.adapterGuid
+    $adapter = @($adapters | Where-Object { [guid]$_.InterfaceGuid -eq $guid })
+    if ($adapter.Count -ne 1) { throw 'Tunnel adapter identity changed.' }
+    if (@($adapters | Where-Object { $_.Name -eq $taskConfig.name -and [guid]$_.InterfaceGuid -ne $guid }).Count -gt 0) { throw 'Tunnel name is already in use.' }
+    if ($adapter[0].Name -cne $taskConfig.name) {
+        Rename-NetAdapter -InputObject $adapter[0] -NewName $taskConfig.name -Confirm:$false -ErrorAction Stop
+    }
+}
 switch ($taskConfig.action) {
  'inspect' {
     # Recover stale Bimeron DNS policy before checking for conflicting policies.
@@ -14,7 +24,9 @@ switch ($taskConfig.action) {
       foreach ($rule in $owned) { Remove-DnsClientNrptRule -Name $rule.Name -Force }
       Clear-DnsClientCache
     } catch { throw 'DNS recovery failed.' }
-    if (@(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $taskConfig.name }).Count -gt 0) { throw 'Tunnel name is already in use.' }
+    if ($taskConfig.renameAdapter) {
+      Rename-OwnedAdapter
+    } elseif (@(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $taskConfig.name -and (!$taskConfig.adapterGuid -or [guid]$_.InterfaceGuid -ne [guid]$taskConfig.adapterGuid) }).Count -gt 0) { throw 'Tunnel name is already in use.' }
     if (@($rules | Where-Object { -not ($_.Comment -and $_.Comment.StartsWith($ownerPrefix)) }).Count -gt 0) { throw 'Existing NRPT rules detected. Run bimeron recover for stale Bimeron rules; other NRPT policies are not supported yet.' }
     # While the Group Policy NRPT key exists, even empty, Windows ignores every
     # local rule, so the session's '.' rule would have no effect and names
@@ -22,12 +34,17 @@ switch ($taskConfig.action) {
     if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig') { throw 'Existing NRPT rules detected from Group Policy; they override the session DNS rule and are not supported.' }
     $true | ConvertTo-Json -Compress
  }
+ 'rename' {
+    Rename-OwnedAdapter
+ }
  'setup' {
     if (-not $taskConfig.tag.StartsWith($ownerPrefix)) { throw 'Invalid session owner.' }
+    if ($taskConfig.renameAdapter) { Rename-OwnedAdapter }
     # Select the created adapter by its verified index, never by name, and
     # check its name before changing anything.
     $adapter = @(Get-NetAdapter -InterfaceIndex $taskConfig.index -ErrorAction Stop)
     if ($adapter.Count -ne 1 -or $adapter[0].Name -cne $taskConfig.name -or [int]$adapter[0].ifIndex -ne [int]$taskConfig.index) { throw 'Tunnel adapter identity changed.' }
+    if ($taskConfig.adapterGuid -and [guid]$adapter[0].InterfaceGuid -ne [guid]$taskConfig.adapterGuid) { throw 'Tunnel adapter identity changed.' }
     $index = [int]$adapter[0].ifIndex
     try {
       $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -61,6 +78,15 @@ switch ($taskConfig.action) {
     $failures = @()
     # Remove DNS first so no process keeps querying the soon-to-close tunnel.
     try { Remove-OwnedDns $taskConfig.tag } catch { $failures += $_ }
+    if ($taskConfig.adapterGuid) {
+      try {
+        $adapter = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { [guid]$_.InterfaceGuid -eq [guid]$taskConfig.adapterGuid })
+        if ($adapter.Count -gt 0) {
+          if ($adapter.Count -ne 1 -or [int]$adapter[0].ifIndex -ne [int]$taskConfig.index) { throw 'Tunnel adapter identity changed.' }
+          Set-DnsClientServerAddress -InterfaceIndex $taskConfig.index -ResetServerAddresses -ErrorAction Stop
+        }
+      } catch { $failures += $_ }
+    }
     try { Clear-DnsClientCache } catch { $failures += $_ }
     if ($failures.Count -gt 0) { throw 'Could not restore all owned network settings. Run bimeron recover.' }
  }

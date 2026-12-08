@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,6 +20,7 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/core/device/tun"
 	"golang.org/x/sys/windows"
 	winTun "golang.zx2c4.com/wireguard/tun"
+	netstack "gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
 // windowsPlatform owns the kill switch for a whole run. Acquire installs it
@@ -36,6 +35,10 @@ type windowsPlatform struct {
 	guard            *killswitch.Guard
 	retain           bool
 	releaseErr       error // a failed removal, read after release returns
+	wintun           *ServiceWintun
+	wintunMode       string
+	wintunPrepare    *wintunPreparation
+	wintunGUID       windows.GUID
 }
 
 var _ protectedPlatform = (*windowsPlatform)(nil)
@@ -52,12 +55,11 @@ func (p *windowsPlatform) Acquire(ctx context.Context) (func(), error) {
 	if !windowsnet.Elevated() {
 		return nil, fault("administrator_required", false)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, fault("executable_path_failed", false)
+	if err := checkWintunDLL(); err != nil {
+		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "wintun.dll")); err != nil {
-		return nil, fault("wintun_dll_missing", false)
+	if p.wintun != nil {
+		p.wintunMode, p.wintunPrepare = p.wintun.snapshot()
 	}
 	release, err := windowsnet.Acquire()
 	if err != nil {
@@ -106,8 +108,22 @@ func (p *windowsPlatform) Acquire(ctx context.Context) (func(), error) {
 		release()
 	}, nil
 }
-func (*windowsPlatform) Inspect(ctx context.Context, name string, startup bool) (networkPath, error) {
-	s, err := windowsnet.Observe(ctx, name, startup)
+func (p *windowsPlatform) Inspect(ctx context.Context, name string, startup bool) (networkPath, error) {
+	var idle windows.GUID
+	if p.wintun != nil && startup {
+		if err := p.wintunPrepare.wait(ctx, p.wintunMode); err != nil {
+			p.wintunPrepare = nil
+			return networkPath{}, err
+		}
+		p.wintunPrepare = nil
+		idle = p.wintun.idleGUID()
+	}
+	if p.wintun != nil && !startup {
+		if _, err := windowsnet.TunnelInterface(p.wintunGUID, name); err != nil {
+			return networkPath{}, fault("tunnel_adapter_lost", false)
+		}
+	}
+	s, err := windowsnet.ObserveWithIdleAdapter(ctx, name, startup, idle, idle != (windows.GUID{}) && p.wintunMode != WintunPerConnect)
 	if err != nil {
 		if strings.Contains(err.Error(), "DNS recovery failed") {
 			return networkPath{}, fault("dns_recovery_failed", false)
@@ -135,44 +151,95 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 			}
 		}
 	}()
-	report("adapter_create", "Creating Wintun adapter")
-	// A stale interface left by an unclean exit is recreated under its GUID,
-	// which keeps the name; a foreign interface still conflicts.
-	stale, err := windowsnet.ReclaimStaleTunnel(c.Name)
-	if err != nil {
-		return nil, fault("adapter_name_in_use", false)
-	}
-	// A new adapter also gets a known GUID: the tunnel is identified by it,
-	// never by name, so an interface that takes the name meanwhile is never
-	// configured as the tunnel.
-	guid := stale
-	if guid == nil {
-		fresh, err := windows.GenerateGUID()
+	report("adapter_create", "Opening Wintun tunnel")
+	var guid windows.GUID
+	var index int
+	var endpoint netstack.LinkEndpoint
+	canRetain := p.wintunMode != WintunPerConnect
+	renameOnSetup := false
+	if p.wintun != nil {
+		var adapter *ownedWintun
+		adapter, err = p.wintun.take(ctx, p.wintunMode)
 		if err != nil {
+			return nil, err
+		}
+		start := time.Now()
+		if adapter == nil {
+			guid, err = requestedWintunGUID(c.Name)
+			if err != nil {
+				return nil, err
+			}
+			adapter, err = createIdleWintun(guid)
+			if err != nil {
+				return nil, err
+			}
+			renameOnSetup = true
+			report("adapter_create_timing", fmt.Sprintf("Wintun adapter created in %d ms", time.Since(start).Milliseconds()))
+		}
+		owned.add(func() error {
+			if canRetain {
+				p.wintun.retain(adapter)
+				return nil
+			}
+			return adapter.close()
+		})
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		guid = adapter.guid
+		alias := c.Name
+		if renameOnSetup {
+			alias = idleWintunAlias(guid)
+		}
+		index, err = adapter.index(alias)
+		if err != nil {
+			canRetain = false
+			return nil, err
+		}
+		start = time.Now()
+		var closePackets func() error
+		endpoint, closePackets, err = adapter.openPackets(uint32(c.MTU))
+		if err != nil {
+			canRetain = false
 			return nil, fault("adapter_create_failed", false)
 		}
-		guid = &fresh
+		owned.add(func() error {
+			err := closePackets()
+			if err != nil {
+				canRetain = false
+			}
+			return err
+		})
+		report("adapter_session_timing", fmt.Sprintf("Wintun packet session started in %d ms", time.Since(start).Milliseconds()))
+	} else {
+		start := time.Now()
+		guid, err = requestedWintunGUID(c.Name)
+		if err != nil {
+			return nil, err
+		}
+		winTun.WintunStaticRequestedGUID = &guid
+		d, openErr := tun.Open(c.Name, uint32(c.MTU))
+		winTun.WintunStaticRequestedGUID = nil
+		if openErr != nil {
+			return nil, fault("adapter_create_failed", false)
+		}
+		owned.add(func() error { d.Close(); return nil })
+		endpoint = d
+		report("adapter_create_timing", fmt.Sprintf("Wintun adapter and packet session started in %d ms", time.Since(start).Milliseconds()))
+		index, err = windowsnet.TunnelInterface(guid, c.Name)
+		if errors.Is(err, windowsnet.ErrTunnelNameTaken) {
+			return nil, fault("adapter_name_in_use", false)
+		}
+		if err != nil {
+			return nil, fault("adapter_lookup_failed", false)
+		}
 	}
-	winTun.WintunStaticRequestedGUID = guid
-	d, err := tun.Open(c.Name, uint32(c.MTU))
-	winTun.WintunStaticRequestedGUID = nil
-	if err != nil {
-		return nil, fault("adapter_create_failed", false)
-	}
-	owned.add(func() error { d.Close(); return nil })
-	s, err := stack.CreateStack(&stack.Config{LinkEndpoint: d, TransportHandler: h})
+	s, err := stack.CreateStack(&stack.Config{LinkEndpoint: endpoint, TransportHandler: h})
 	if err != nil {
 		return nil, fault("packet_stack_failed", false)
 	}
 	owned.add(func() error { s.Close(); return nil })
 	owned.add(func() error { h.Close(); return nil })
-	index, err := windowsnet.TunnelInterface(*guid, c.Name)
-	if errors.Is(err, windowsnet.ErrTunnelNameTaken) {
-		return nil, fault("adapter_name_in_use", false)
-	}
-	if err != nil {
-		return nil, fault("adapter_lookup_failed", false)
-	}
 	// Re-arm before network setup so the tunnel is permitted the moment it
 	// is configured. Neither rollback nor Close removes run protection.
 	if p.guard != nil {
@@ -186,14 +253,15 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 		_ = p.guard.Detach()
 		p.guard = armed
 		report("kill_switch_active", "Kill switch active; protection survives process termination")
-		// Closing the adapter withdraws its permit, so a later interface that
-		// reuses the LUID is never permitted; the rest of the set stays.
+		// Withdraw the interface permit before returning the adapter to idle
+		// or releasing its LUID. The rest of the protection stays active.
 		owned.add(func() error {
 			if p.guard == nil {
 				return nil
 			}
 			early, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded)
 			if err != nil {
+				canRetain = false
 				return err
 			}
 			_ = p.guard.Detach()
@@ -205,9 +273,19 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, fault("session_id_failed", false)
 	}
-	nc := windowsnet.Config{Name: c.Name, Tag: "BimeronCore:" + hex.EncodeToString(random[:]), Index: index, GUID: *guid, MTU: c.MTU}
+	nc := windowsnet.Config{Name: c.Name, Tag: "BimeronCore:" + hex.EncodeToString(random[:]), Index: index, GUID: guid, MTU: c.MTU}
+	if p.wintun != nil {
+		nc.AdapterGUID = guid.String()
+		nc.RenameAdapter = renameOnSetup
+	}
 	// Register rollback BEFORE setup. It uses an independent timeout after Ctrl+C.
-	owned.add(func() error { return windowsnet.Cleanup(nc) })
+	owned.add(func() error {
+		err := windowsnet.Cleanup(nc)
+		if err != nil {
+			canRetain = false
+		}
+		return err
+	})
 	report("network_setup", "Configuring routes and tunnel DNS")
 	setupCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -221,8 +299,27 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 			// for example because another source of NRPT policy took over.
 			return nil, fault("conflicting_dns_policy", false)
 		}
+		if strings.Contains(err.Error(), windowsnet.ErrTunnelNameTaken.Error()) {
+			return nil, fault("adapter_name_in_use", false)
+		}
 		return nil, fault("network_setup_failed", false)
 	}
 	report("network_setup_timing", fmt.Sprintf("Windows setup: interface %d ms, addresses %d ms, DNS %d ms, routes %d ms, NRPT %d ms, cache %d ms", timing.InterfaceMs, timing.AddressesMs, timing.DNSMs, timing.RoutesMs, timing.NRPTMs, timing.CacheMs))
+	p.wintunGUID = guid
 	return owned, nil
+}
+
+func requestedWintunGUID(name string) (windows.GUID, error) {
+	stale, err := windowsnet.ReclaimStaleTunnel(name)
+	if err != nil {
+		return windows.GUID{}, fault("adapter_name_in_use", false)
+	}
+	if stale != nil {
+		return *stale, nil
+	}
+	guid, err := windows.GenerateGUID()
+	if err != nil {
+		return windows.GUID{}, fault("adapter_create_failed", false)
+	}
+	return guid, nil
 }

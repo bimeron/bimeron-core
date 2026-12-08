@@ -203,3 +203,57 @@ production DACL: the owner's token receives access, while a DACL with an unrelat
 SID rejects the same token. A native test of the owner connecting to a separate
 pipe passed without elevation. This checks ACLs, not interactive login with a
 second account. These tests did not modify the working service.
+## Windows Wintun lifecycle validation
+
+The Windows service uses the saved adapter mode for Wintun VPN profiles.
+
+| Mode | First adapter creation | After disconnect |
+| --- | --- | --- |
+| `precreate` | In the background when the service starts | Retained until service stop or a subsequent `per_connect` connection |
+| `first_connect` | When opening the first Wintun tunnel | Retained until service stop or a subsequent `per_connect` connection |
+| `per_connect` | Whenever a Wintun tunnel opens | Released |
+
+Without a saved preference, including after upgrade, the service uses
+`precreate`. A mode change during a VPN connection is saved for the next
+connection. A connection that arrives during preparation waits for that attempt.
+If preparation fails, a later connection can retry without restarting the service.
+Preparation creates the adapter without opening a packet session or configuring
+VPN addresses, DNS, or routes.
+
+Build the Core executable and its opt-in Wintun test binary on Windows.
+Stage the release-pinned Wintun DLL beside both executables on the test VM.
+Run the live tests in an elevated PowerShell session.
+
+```powershell
+go build -o G:/Bimeron-287-Core/bimeron.exe ./cmd/bimeron
+go test -c -o G:/Bimeron-287-Core/core.test.exe ./core
+Set-Location G:/Bimeron-287-Core
+$env:BIMERON_WINTUN_LIVE = '1'
+& .\core.test.exe '-test.v' '-test.run=TestLive(WintunAdapterOutlivesPacketSessions|WintunProfileAliasMTUAndConflict|RequestedGUIDIdentifiesTunnel)$'
+```
+
+Use two otherwise identical Wintun profiles with distinct interface names and
+MTUs, such as `Bimeron-A` at 1420 and `Bimeron-B` at 1280. Record interface
+GUID, LUID, index, name and IPv4/IPv6 MTU at service start, on each connection,
+after disconnect and after service stop. Follow the GUID across a rename.
+
+```powershell
+Get-NetAdapter -IncludeHidden | Select-Object Name, InterfaceGuid, ifIndex, Status
+Get-NetIPInterface | Select-Object InterfaceIndex, InterfaceAlias, AddressFamily, NlMtu
+Get-NetIPAddress
+Get-NetRoute
+Get-DnsClientServerAddress
+Get-DnsClientNrptRule
+```
+
+Compare addresses, routes and DNS with the idle snapshot. Check that a foreign
+adapter using the requested name keeps its identity and settings after Core
+reports the conflict. Probe a destination blocked by the selected kill-switch
+policy during a profile switch, after a failed connection and while protection
+is held. Probe a tunnel-only destination to confirm successful connections.
+
+For timing, start a monotonic timer when making the connect or switch request
+and stop at the first successful response from the tunnel-only destination.
+Repeat with the same two profiles and endpoint for all modes. Report cold start
+and A-to-B switch samples separately, including the median, sample count, and
+whether the first request arrived during background preparation.

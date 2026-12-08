@@ -21,7 +21,7 @@ func TestNativeObserveConnected(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	s, err := nativeObserve(ctx, name, false)
+	s, err := Observe(ctx, name, false)
 	if err != nil {
 		t.Fatal(err)
 	}

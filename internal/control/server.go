@@ -29,6 +29,7 @@ const Version = 1
 const maxRequest = 16 * 1024
 
 type Request struct {
+	WintunAdapterMode  string   `json:"wintun_adapter_mode,omitempty"`
 	Operation          string   `json:"operation_id,omitempty"`
 	TargetSHA          string   `json:"target_sha256,omitempty"`
 	ResidualProfile    string   `json:"residual_profile,omitempty"`
@@ -60,6 +61,7 @@ type MSICoreUpdateCoordinator struct {
 }
 
 type Response struct {
+	WintunAdapterMode         string                    `json:"wintun_adapter_mode,omitempty"`
 	EndpointPingVersion       int                       `json:"endpoint_ping_version,omitempty"`
 	EndpointPing              *endpointPingResult       `json:"endpoint_ping,omitempty"`
 	DiagnosticReportJobID     string                    `json:"diagnostic_report_job_id,omitempty"`
@@ -155,6 +157,8 @@ type Server struct {
 	WriteUpdateHold          func(string, string) error
 	RenewUpdateHold          func(string) func(string) error
 	MSICoreUpdateCoordinator *MSICoreUpdateCoordinator
+	// WintunAdapterMode is wired only on the installed Windows service pipe.
+	WintunAdapterMode func(string) (string, error)
 	// command protects the prepare_update hold for the next service stop.
 	hold *updateHold
 	// PeerProcess, when set, watches the process at the other end of a
@@ -338,6 +342,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 		answer.Error = "invalid_request"
 	} else if r.Command != "auth_reply" && (r.ChallengeID != "" || len(r.Answers) != 0) {
 		answer.Error = "invalid_request"
+	} else if r.Command != "set_wintun_adapter_mode" && r.WintunAdapterMode != "" {
+		answer.Error = "invalid_request"
 	} else {
 		if r.Command == "start" || r.Command == "resume_update" || r.Command == "stop" || r.Command == "shutdown" || r.Command == "reconnect_now" {
 			// Guard validation and mutation share admission with legacy commands.
@@ -373,6 +379,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			answer.DaemonSessionGuards = !s.foreground
 			c := core.PlatformCapabilities()
+			if s.WintunAdapterMode != nil {
+				c.WintunAdapterModes = 1
+			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
@@ -388,6 +397,21 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			if r.Config != "" || r.After != 0 {
 				answer.Error = "invalid_request"
 			}
+		case "get_wintun_adapter_mode", "set_wintun_adapter_mode":
+			if s.WintunAdapterMode == nil {
+				answer.Error = "unknown_command"
+				break
+			}
+			if r.Config != "" || r.After != 0 || (r.Command == "set_wintun_adapter_mode" && r.WintunAdapterMode == "") {
+				answer.Error = "invalid_request"
+				break
+			}
+			mode, err := s.WintunAdapterMode(r.WintunAdapterMode)
+			if err != nil {
+				answer.Error = err.Error()
+				break
+			}
+			answer.WintunAdapterMode = mode
 		case "stats":
 			if r.Config != "" || r.After != 0 {
 				answer.Error = "invalid_request"
@@ -416,6 +440,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			}
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			c := core.PlatformCapabilities()
+			if s.WintunAdapterMode != nil {
+				c.WintunAdapterModes = 1
+			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1

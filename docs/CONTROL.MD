@@ -202,6 +202,25 @@ new owner. `bimeron version -daemon` sends its request only after these checks,
 so it reports `control_server_untrusted` for such a service instead of its
 version. Core does not show the version that an unverified endpoint claims.
 
+#### Wintun adapter mode
+
+An installed Windows service advertises `capabilities.wintun_adapter_modes: 1`
+in `hello` and `capabilities`. Send these version 1 commands on the service pipe.
+
+```json
+{"version":1,"id":"read-mode","command":"get_wintun_adapter_mode"}
+{"version":1,"id":"write-mode","command":"set_wintun_adapter_mode","wintun_adapter_mode":"first_connect"}
+```
+
+Both replies include the standard `version`, `id`, `instance`, and `status`
+fields. A successful reply also includes the saved `wintun_adapter_mode`, one
+of `precreate`, `first_connect`, or `per_connect`. Ordinary `status` polling
+omits this field. Invalid values return `invalid_request`. A registry write
+failure returns `storage_failed` and preserves the previous
+in-memory preference. After a lost set reply, call get to recover the saved value.
+When the capability is absent on an older Windows SCM service, its behavior is
+equivalent to `per_connect`.
+
 ### Windows readiness pipe
 
 `CallServiceReadiness` requires `GetNamedPipeServerProcessId` to match the

@@ -48,7 +48,7 @@ func choosePhysical(routes []physicalRoute) (physicalRoute, bool) {
 	return routes[0], true
 }
 
-func nativeObserve(ctx context.Context, name string, startup bool) (Snapshot, error) {
+func nativeObserve(ctx context.Context, name string, startup bool, idle windows.GUID) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
@@ -61,7 +61,7 @@ func nativeObserve(ctx context.Context, name string, startup bool) (Snapshot, er
 	foundTunnel := false
 	for _, row := range unsafe.Slice(&interfaces.Table[0], interfaces.NumEntries) {
 		// At startup a stale Bimeron interface does not conflict: Open reclaims it.
-		if strings.EqualFold(windows.UTF16ToString(row.Alias[:]), name) && (!startup || !staleTunnelRow(&row, name)) {
+		if strings.EqualFold(windows.UTF16ToString(row.Alias[:]), name) && (!startup || (row.InterfaceGuid != idle && !staleTunnelRow(&row, name))) {
 			foundTunnel = true
 		}
 		// MIB_IF_ROW2.InterfaceAndOperStatusFlags bit 0 is HardwareInterface.
