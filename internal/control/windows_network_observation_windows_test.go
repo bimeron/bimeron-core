@@ -12,25 +12,24 @@ import (
 
 func TestWindowsNetworkReadScript(t *testing.T) {
 	for _, tc := range []struct {
-		name, dns, local, routes, expected string
+		name, dns, local, expected string
 	}{
-		{"empty", "", "", "", `{"effective_dns":"other","local_dns_rule":"absent","routes4":0,"routes6":0}`},
+		{"empty", "", "", `{"effective_dns":"other","local_dns_rule":"absent"}`},
 		{"mixed facts", `[pscustomobject]@{Namespace=@('.');NameServers='198.18.0.2'}`, `throw 'denied'`,
-			`if ($AddressFamily -eq 'IPv6') { throw 'denied' }; [pscustomobject]@{DestinationPrefix='128.0.0.0/1'}; [pscustomobject]@{DestinationPrefix='0.0.0.0/0'}`,
-			`{"effective_dns":"tunnel","local_dns_rule":"unknown","routes4":1,"routes6":null}`},
-		{"local only", `throw 'denied'`, `[pscustomobject]@{Comment='BimeronCore:fixture'}`, "",
-			`{"effective_dns":"unknown","local_dns_rule":"present","routes4":0,"routes6":0}`},
-		{"multiple resolvers", `[pscustomobject]@{Namespace='.';NameServers='198.18.0.2,127.0.0.2'}`, "", "",
-			`{"effective_dns":"ambiguous","local_dns_rule":"absent","routes4":0,"routes6":0}`},
-		{"scoped", `[pscustomobject]@{Namespace='.example.invalid';NameServers='198.18.0.2'}`, "", "",
-			`{"effective_dns":"ambiguous","local_dns_rule":"absent","routes4":0,"routes6":0}`},
+			`{"effective_dns":"tunnel","local_dns_rule":"unknown"}`},
+		{"local only", `throw 'denied'`, `[pscustomobject]@{Comment='BimeronCore:fixture'}`,
+			`{"effective_dns":"unknown","local_dns_rule":"present"}`},
+		{"multiple resolvers", `[pscustomobject]@{Namespace='.';NameServers='198.18.0.2,127.0.0.2'}`, "",
+			`{"effective_dns":"ambiguous","local_dns_rule":"absent"}`},
+		{"scoped", `[pscustomobject]@{Namespace='.example.invalid';NameServers='198.18.0.2'}`, "",
+			`{"effective_dns":"ambiguous","local_dns_rule":"absent"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			fixture := "function Get-DnsClientNrptPolicy { param([switch]$Effective) " + tc.dns + " }\n" +
-				"function Get-DnsClientNrptRule { " + tc.local + " }\n" +
-				"function Get-NetRoute { param($PolicyStore, $AddressFamily) " + tc.routes + " }\n"
+			fixture := "function Import-Module { }\n" +
+				"function Get-DnsClientNrptPolicy { param([switch]$Effective) " + tc.dns + " }\n" +
+				"function Get-DnsClientNrptRule { " + tc.local + " }\n"
 			cmd, err := windowsnet.PowerShellCommand(ctx, fixture+windowsNetworkReadScript)
 			if err != nil {
 				t.Fatal(err)

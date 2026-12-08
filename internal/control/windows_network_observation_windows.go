@@ -8,13 +8,17 @@ import (
 
 	"bimeron/internal/killswitch"
 	"bimeron/internal/windowsnet"
+	"golang.org/x/sys/windows"
 )
 
 const windowsNetworkReadScript = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$facts = @{ effective_dns='unknown'; local_dns_rule='unknown'; routes4=$null; routes6=$null }
+$dnsModules = Join-Path $PSHOME 'Modules/DnsClient'
+$facts = @{ effective_dns='unknown'; local_dns_rule='unknown' }
 try {
+    # Loading the full inbox DnsClient module can use the entire cold-read budget.
+    Import-Module (Join-Path $dnsModules 'PS_DnsClientNrptPolicy_v1.0.0.cdxml') -ErrorAction SilentlyContinue
     $effective = @(Get-DnsClientNrptPolicy -Effective)
     if ($effective.Count -eq 0) {
         $facts.effective_dns = 'other'
@@ -32,16 +36,9 @@ try {
 } catch { $facts.effective_dns = 'unknown' }
 $facts | ConvertTo-Json -Compress
 try {
+    Import-Module (Join-Path $dnsModules 'PS_DnsClientNRPTRule_v1.0.0.cdxml') -ErrorAction SilentlyContinue
     $rules = @(Get-DnsClientNrptRule | Where-Object { $_.Comment -and ($_.Comment.StartsWith('BimeronCore:') -or $_.Comment -match '^BimeronIKEv2DNS:[a-f0-9]{32}$') })
     $facts.local_dns_rule = if ($rules.Count -gt 0) { 'present' } else { 'absent' }
-} catch {}
-$facts | ConvertTo-Json -Compress
-try {
-    $facts.routes4 = @(Get-NetRoute -PolicyStore ActiveStore -AddressFamily IPv4 | Where-Object DestinationPrefix -in '0.0.0.0/1','128.0.0.0/1').Count
-} catch {}
-$facts | ConvertTo-Json -Compress
-try {
-    $facts.routes6 = @(Get-NetRoute -PolicyStore ActiveStore -AddressFamily IPv6 | Where-Object DestinationPrefix -in '::/1','8000::/1').Count
 } catch {}
 $facts | ConvertTo-Json -Compress
 `
@@ -75,6 +72,8 @@ func (s *Server) EnableWindowsNetworkObservation() {
 			out, _ := cmd.Output()
 			result = decodeWindowsNetworkFacts(out)
 		}
+		result.Routes4 = windowsnet.ActiveSplitDefaultCount(windows.AF_INET)
+		result.Routes6 = windowsnet.ActiveSplitDefaultCount(windows.AF_INET6)
 		// Prefer a result already available when PowerShell used the time budget.
 		select {
 		case result.ProtectionFilters = <-filters:

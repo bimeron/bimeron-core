@@ -31,6 +31,33 @@ func sockaddrAddr(raw windows.RawSockaddrInet) (netip.Addr, bool) {
 	}
 }
 
+// ActiveSplitDefaultCount counts exact split-default matches for one address
+// family. A nil count means Windows could not read that family's active table.
+func ActiveSplitDefaultCount(family uint16) *int {
+	var table *windows.MibIpForwardTable2
+	if err := windows.GetIpForwardTable2(family, &table); err != nil {
+		return nil
+	}
+	defer windows.FreeMibTable(unsafe.Pointer(table))
+	count := countSplitDefaults(table.Rows(), family)
+	return &count
+}
+
+func countSplitDefaults(rows []windows.MibIpForwardRow2, family uint16) int {
+	count := 0
+	for _, row := range rows {
+		dst := row.DestinationPrefix
+		if dst.PrefixLength != 1 || dst.Prefix.Family != family {
+			continue
+		}
+		addr, ok := sockaddrAddr(dst.Prefix)
+		if ok && addr == netip.PrefixFrom(addr, 1).Masked().Addr() {
+			count++
+		}
+	}
+	return count
+}
+
 func choosePhysical(routes []physicalRoute) (physicalRoute, bool) {
 	if len(routes) == 0 {
 		return physicalRoute{}, false
