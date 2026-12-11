@@ -93,6 +93,7 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 		engine = core.New(options)
 	}
 	server := control.NewServer(engine)
+	server.EnableWindowsNetworkObservation()
 	if wintun != nil {
 		server.WintunAdapterStatus = wintun.AdapterStatus
 		server.ResetWintunAdapter = func(ctx context.Context, token string) string {

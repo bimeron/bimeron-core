@@ -243,6 +243,40 @@ the installed service before an update (see
 [Keeping kill switch protection across an update](#keeping-kill-switch-protection-across-an-update-windows)).
 Older cores omit it.
 
+When the Windows service advertises `windows_network_observation_contract: 1`
+in `capabilities`, send one `observe_windows_network` request with protocol
+version 1, a request ID, and the instance from `hello`. The service has a
+three-second observation budget. A concurrent observation returns unknown
+facts promptly. Use a separate control connection for this request so ordinary
+status polling can continue. Continue to use `status` for the service's
+kill switch, session and update hold state.
+
+The `windows_network_observation` object contains independent facts:
+
+| Field | Values |
+| --- | --- |
+| `effective_dns` | `tunnel` for a sole all-domains NRPT rule targeting only the tunnel DNS address, `other` for an empty effective NRPT table or an unambiguous all-domains rule without that target, `ambiguous` for other policies, or `unknown` if the read failed. |
+| `local_dns_rule` | `present`, `absent`, or `unknown` for local rules with Bimeron DNS markers. |
+| `routes4`, `routes6` | Counts of exact split-default prefix matches in the active routing table, or `null` if the corresponding read failed. |
+| `protection_filters` | `present`, `absent`, or `unknown` for Bimeron WFP filters. |
+
+The facts are sampled independently. They establish neither ownership of a
+rule or route nor whether DNS or direct traffic can reach its destination.
+
+When `capabilities.windows_network_route_details_contract` is 1, the same
+observation request can also return `route_matches4` and `route_matches6`.
+Each present object has an `entries` array and a `complete` boolean.
+An entry has a CIDR `prefix`, a numeric Windows `interface_index`, and a
+numeric IP address string `next_hop`. An unspecified next hop (`0.0.0.0` or
+`::`) means the route is on-link. The interface index also identifies the
+interface for a link-local IPv6 next hop.
+
+An empty array with `complete: true` confirms zero matches. An absent object
+means details are unavailable. Each array contains at most 32 entries.
+`complete: false` means some matches were omitted due to that limit or
+unavailable entry details. The existing `routes4` and `routes6` fields
+retain their full counts, or `null` on read failure.
+
 `reconnect_now` and `kill_switch_hold` describe the recovery contract (see
 [Reconnect recovery and kill switch hold](#reconnect-recovery-and-kill-switch-hold));
 older cores omit them.
@@ -308,6 +342,7 @@ does not mean the VPN is connected.
 | events | `after`: event number, initially 0 | History, cursor, `dropped` |
 | stats | none | Statistics of the last session |
 | stats_snapshot | none | Statistics bound to a session; see [CONTROL.MD](CONTROL.MD#optional-session-bound-statistics) |
+| observe_windows_network | required `id` and `instance` from `hello` | Read-only Windows service observations, advertised by `capabilities.windows_network_observation_contract: 1` |
 | auth_pending / auth_reply | `challenge_id`, `answers` for reply | Interactive SSH authentication; see [below](#ssh-profile-editor-and-interactive-authentication) |
 | reconnect_now | optional `instance` and `session` | Ends a pending recovery wait or retries a failed session with a held kill switch; see [below](#reconnect-recovery-and-kill-switch-hold) |
 | stop | optional `instance` and `session` | Disconnects the session, releases a held kill switch, and waits for cleanup; the daemon keeps running |
