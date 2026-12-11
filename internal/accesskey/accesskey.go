@@ -918,6 +918,7 @@ func NewResolverWithTransport(t http.RoundTripper) *Resolver {
 		if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil {
 			return fmt.Errorf("redirect rejected")
 		}
+		req.Header.Del("Referer")
 		return nil
 	}}}
 }
