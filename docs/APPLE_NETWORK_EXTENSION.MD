@@ -133,6 +133,10 @@ After signing, install the system extension bundle as
 /Applications/BimeronCore.app/Contents/MacOS/BimeronControl deactivate
 ```
 
+- `install` accepts up to 65,536 bytes each for the configuration file, each
+  external access key (including surrounding whitespace), and the expanded
+  profile (including line separators). Exceeding any limit preserves the
+  installed profile.
 - `activate` and `deactivate` apply only to the system extension; macOS may ask
   for confirmation in Privacy & Security or for a reboot.
 - `install` imports one profile without connecting and requires a disconnected
