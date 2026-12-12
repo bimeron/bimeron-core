@@ -456,7 +456,10 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			}
 			mode, err := s.WintunAdapterMode(r.WintunAdapterMode)
 			if err != nil {
-				answer.Error = err.Error()
+				answer.Error = "storage_failed"
+				if err.Error() == "invalid_request" {
+					answer.Error = "invalid_request"
+				}
 				break
 			}
 			answer.WintunAdapterMode = mode
@@ -572,7 +575,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			cfg, err := s.load(r.Config)
 			if err != nil {
 				answer.Error = "invalid_configuration"
-				answer.Problems = problem.List(err)
+				answer.Problems = []*problem.Error{configurationProblem(err)}
 			} else {
 				if cfg.IKEv2 != nil {
 					answer.Error = "ikev2_requires_foreground_user_session"
@@ -768,3 +771,22 @@ func (s *Server) supportsUpdateResume() bool {
 
 // ServiceInstance identifies the current control service lifetime.
 func (s *Server) ServiceInstance() string { return s.instance }
+
+// configurationProblem keeps catalog text and numeric locations in control responses.
+// Free-form parser messages and field names can contain profile input.
+func configurationProblem(err error) *problem.Error {
+	fallback := problem.Text(problem.Unclassified, "en", nil)
+	p, ok := problem.As(err)
+	if !ok || p.Code == problem.Unclassified || !problem.Known(p.Code) {
+		return problem.New(problem.Unclassified, fallback)
+	}
+	message := problem.Text(p.Code, "en", nil)
+	if len(problem.Placeholders(message)) != 0 {
+		message = fallback
+	}
+	result := problem.New(p.Code, message).AtLine(max(0, p.Line)).AtRule(max(0, p.Rule))
+	if p.Document == "wireguard" {
+		result.InDocument("wireguard")
+	}
+	return result
+}
