@@ -55,3 +55,52 @@ func TestDefaultRouteAndDNSValidation(t *testing.T) {
 		t.Fatal("accepted script injection ID")
 	}
 }
+
+func TestDefaultRouteColumns(t *testing.T) {
+	rows, err := ParseRoutes("Internet:\nDestination Iface Flags Gateway\ndefault en0 UGScI 192.0.2.1\nInternet6:\nDestination Flags Gateway Netif\ndefault UGcI fe80::1%en0 en0")
+	if err != nil || len(rows) != 2 || rows[0] != (Route{Prefix: "0.0.0.0/0", Device: "en0", Gateway: "192.0.2.1", Scoped: true}) || rows[1].Prefix != "::/0" {
+		t.Fatal(rows, err)
+	}
+	for _, table := range []string{"Destination Gateway Netif", "Destination Gateway Flags Netif\ndefault 192.0.2.1 UGScI"} {
+		if _, err := ParseRoutes(table); err == nil {
+			t.Fatal(table)
+		}
+	}
+}
+
+// Default rows from sanitized netstat captures on macOS 26.5 (25F71), arm64.
+// The global IPv4 lookup selected utun0. The en0 lookup reported 192.168.226.218.
+// IPv6 had scoped tunnel defaults and no global default.
+func TestMacOS265ScopedDefaults(t *testing.T) {
+	const table = `Internet:
+Destination Gateway Flags Netif Expire
+default link#1 UCSg utun0
+default 192.168.226.218 UGScIg en0
+default link#2 UCSIg bridge0
+default link#3 UCSIg bridge1
+Internet6:
+Destination Gateway Flags Netif Expire
+default fe80:6d7d:7c7e:8699:57c6:e9f1:1885:74cd%utun1 UGcIg utun1
+default fe80:6d7d:7c7e:8699:57c6:e9f1:1885:74cd%utun2 UGcIg utun2
+default fe80:6d7d:7c7e:8699:57c6:e9f1:1885:74cd%utun3 UGcIg utun3
+default fe80:6d7d:7c7e:8699:57c6:e9f1:1885:74cd%utun4 UGcIg utun4
+default fe80:6d7d:7c7e:8699:57c6:e9f1:1885:74cd%utun5 UGcIg utun5
+default fe80:6d7d:7c7e:8699:57c6:e9f1:1885:74cd%utun6 UGcIg utun6
+default fe80:6d7d:7c7e:8699:57c6:e9f1:1885:74cd%utun7 UGcIg utun7
+default fe80:6d7d:7c7e:8699:57c6:e9f1:1885:74cd%utun8 UGcIg utun8`
+	rows, err := ParseRoutes(table)
+	if err != nil || len(rows) != 12 {
+		t.Fatal(rows, err)
+	}
+	for _, r := range rows[4:] {
+		if r.Prefix != "::/0" || !r.Scoped || !strings.HasSuffix(r.Gateway, "%"+r.Device) {
+			t.Fatal(r)
+		}
+	}
+	for device, want := range map[string]string{"en0": "192.168.226.218", "bridge0": "link#2", "bridge1": "link#3", "utun0": "", "utun1": "", "lo0": ""} {
+		r, err := scopedDefault(rows, device)
+		if err != nil || (r == nil && want != "") || (r != nil && r.Gateway != want) {
+			t.Fatalf("%s: got %v, %v; want %q", device, r, err, want)
+		}
+	}
+}
