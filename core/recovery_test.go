@@ -352,6 +352,17 @@ func awaitHeld(t *testing.T, e *Engine) Status {
 	}
 }
 
+func TestKillSwitchAcquisitionFailureRefusesStart(t *testing.T) {
+	const reason = "kill_switch_arm_failed_run_recover"
+	e := testEngine(fakeBackend{acquire: func(context.Context) (func(), error) { return nil, fault(reason, false) }})
+	if err := e.Start(testDeadline(t), killSwitchConfig()); err == nil || err.Error() != reason {
+		t.Fatalf("start returned %v", err)
+	}
+	if s := e.Status(); s.State != Failed || s.LastError != reason || s.KillSwitch == KillSwitchHolding {
+		t.Fatal(s)
+	}
+}
+
 // With a kill switch, protection is held through the initial attempts and in
 // Failed, and only an explicit Stop releases it.
 func TestKillSwitchHeldAfterInitialFailure(t *testing.T) {

@@ -95,6 +95,7 @@ type Response struct {
 	Instance            string                 `json:"instance"`
 	Version             int                    `json:"version"`
 	Status              core.Status            `json:"status"`
+	StartFailureReason  string                 `json:"start_failure_reason,omitempty"`
 	Error               string                 `json:"error,omitempty"`
 	// Problems explains invalid_configuration; see docs/ERRORS.MD.
 	Problems []*problem.Error `json:"problems,omitempty"`
@@ -600,6 +601,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 						answer.Error = "kill_switch_held"
 					} else if errors.Is(err, core.ErrEngineExiting) {
 						answer.Error = "daemon_shutting_down"
+					} else {
+						answer.StartFailureReason = core.ProtectionStartFailureReason(err.Error())
 					}
 				}
 			}
