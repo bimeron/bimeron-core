@@ -42,42 +42,6 @@ func (s *Server) retireIKEAuthLocked(a *ikeAuth) {
 	}
 }
 
-func validIKEField(v string) bool {
-	return len(v) > 0 && len(v) <= 256 && utf8.ValidString(v) && !bytes.ContainsRune([]byte(v), 0)
-}
-
-// beginIKEAuth is a private offline fixture seam. No production caller installs a consumer.
-func (s *Server) beginIKEAuth(ctx context.Context, b ikeBinding, ttl time.Duration, consume func([]byte, []byte)) bool {
-	a, _ := ctx.Value(ikeAuthorityKey{}).(*ikeAuth)
-	if a == nil || a.owner != s {
-		return false
-	}
-	s.ikeMu.Lock()
-	defer s.ikeMu.Unlock()
-	if !s.ikeLifecycleLocked(a, b) || ctx.Err() != nil || a.owner != s || !a.live || a.used || consume == nil || ttl <= 0 || ttl > 2*time.Minute {
-		return false
-	}
-	for _, v := range []string{b.installation, b.instance, b.session, b.attempt, b.request, b.profile, b.server} {
-		if !validIKEField(v) {
-			return false
-		}
-	}
-	if s.ikePending != nil || b.installation != s.installation || b.instance != s.instance {
-		return false
-	}
-	a.used = true
-	a.binding = b
-	a.deadline = time.Now().Add(ttl)
-	a.consume = consume
-	s.ikePending = a
-	a.timer = time.AfterFunc(ttl, func() {
-		s.ikeMu.Lock()
-		defer s.ikeMu.Unlock()
-		s.retireIKEAuthLocked(a)
-	})
-	return true
-}
-
 type ikeIntent uint8
 
 const (

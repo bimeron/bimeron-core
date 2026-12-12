@@ -188,3 +188,23 @@ func TestForegroundConfigPinsAncestorsAndRejectsRemoteDeviceStreams(t *testing.T
 		t.Fatal("pinned config bytes changed")
 	}
 }
+
+func TestForegroundRequesterIdentity(t *testing.T) {
+	owner := ProcessIdentity{SID: "owner", Session: 1}
+	gui := ProcessIdentity{SID: owner.SID, Session: owner.Session, ImageSHA256: "reviewed", Created: 123}
+	if !matchingForegroundRequester(owner, gui, gui.ImageSHA256, gui.Created) {
+		t.Fatal("expected GUI refused")
+	}
+	for name, change := range map[string]func(*ProcessIdentity){
+		"image":         func(p *ProcessIdentity) { p.ImageSHA256 = "other" },
+		"creation time": func(p *ProcessIdentity) { p.Created++ },
+		"SID":           func(p *ProcessIdentity) { p.SID = "other" },
+		"session":       func(p *ProcessIdentity) { p.Session++ },
+	} {
+		peer := gui
+		change(&peer)
+		if matchingForegroundRequester(owner, peer, gui.ImageSHA256, gui.Created) {
+			t.Errorf("accepted requester with mismatched %s", name)
+		}
+	}
+}
