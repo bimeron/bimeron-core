@@ -104,10 +104,12 @@ if test "$APPLE_EXTENSION_KIND" = system-extension; then
 else
     swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" -module-name BimeronPacketTunnel -application-extension -parse-as-library apple/Shared/ProfileStore.swift apple/PacketTunnel/PacketTunnelProvider.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework Network -framework Security -framework Foundation -Xlinker -e -Xlinker _NSExtensionMain -o "$EXT/MacOS/BimeronPacketTunnel"
 fi
-swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" apple/Shared/ProfileStore.swift apple/Control/SystemActivation.swift apple/Control/main.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework SystemExtensions -framework Security -framework Foundation -o "$APP/MacOS/BimeronControl"
+swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" apple/Shared/ProfileStore.swift apple/Control/ProfileTransaction.swift apple/Control/SystemActivation.swift apple/Control/main.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework SystemExtensions -framework Security -framework Foundation -o "$APP/MacOS/BimeronControl"
 clang -target "$APPLE_TARGET" -isysroot "$SDK" -I "$APPLE_BUILD_DIR/bridge" apple/Tests/bridge.c "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -lpthread -framework CoreFoundation -framework Security -framework Foundation -o "$APPLE_BUILD_DIR/bridge-test"
 if test "$APPLE_ARCH" = "$APPLE_HOST_ARCH"; then
     "$APPLE_BUILD_DIR/bridge-test"
+    swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 apple/Shared/ProfileStore.swift apple/Control/ProfileTransaction.swift apple/Tests/ProfileRemoval.swift -o "$APPLE_BUILD_DIR/profile-removal-test"
+    "$APPLE_BUILD_DIR/profile-removal-test"
 else
     printf '%s\n' "C ABI test linked for $APPLE_ARCH; execution requires a native $APPLE_ARCH host."
 fi
