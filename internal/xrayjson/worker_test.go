@@ -6,11 +6,30 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestChildEnvironment(t *testing.T) {
+	const marker = "BIMERON_TEST_PARENT_MARKER"
+	if os.Args[len(os.Args)-1] == "probe-child-env" {
+		if _, inherited := os.LookupEnv(marker); inherited {
+			t.Fatal("child inherited the parent marker")
+		}
+		if runtime.GOOS == "windows" && os.Getenv("SYSTEMROOT") == "" {
+			t.Fatal("child is missing SYSTEMROOT")
+		}
+		return
+	}
+	t.Setenv(marker, "present")
+	cmd := NewChildCommand(t.Context(), os.Args[0], t.TempDir(), "run")
+	cmd.Args = []string{cmd.Path, "-test.run=^TestChildEnvironment$", "probe-child-env"}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child environment check: %v\n%s", err, output)
+	}
+}
 
 func TestPinnedWorker(t *testing.T) {
 	executable := os.Getenv("BIMERON_XRAY_CORE_BIN")

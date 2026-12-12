@@ -48,7 +48,8 @@ func testHandshakeRTTRetry(t *testing.T, doRetry bool) {
 
 func TestHandshakeRTTHelloRetryRequest(t *testing.T) {
 	tlsConf := getTLSConfig()
-	tlsConf.CurvePreferences = []tls.CurveID{tls.CurveP384}
+	// The default client supports P-521 but sends no initial key share for it.
+	tlsConf.CurvePreferences = []tls.CurveID{tls.CurveP521}
 	var helloRetryRequest bool
 	tlsConf.GetCertificate = func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		helloRetryRequest = info.HelloRetryRequest
