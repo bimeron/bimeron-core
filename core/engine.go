@@ -363,6 +363,10 @@ func (e *Engine) transitionLocked(state State, err error) {
 	e.emitLocked("state", string(state))
 }
 
+func reportDetachFailure(report func(string, string)) {
+	report("kill_switch_detach_failed", "Could not close the Windows filter session")
+}
+
 func (e *Engine) report(code, message string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -734,9 +738,13 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 			}
 		}
 		release() // includes OS-thread-owned session lock; runs on this goroutine.
-		if owner != nil && !retained && owner.ReleaseError() != nil && result == nil {
-			// Protection is still installed: the stop did not clean up.
-			result = fault("cleanup_failed_run_recover", false)
+		if owner != nil && owner.ReleaseError() != nil {
+			if retained {
+				reportDetachFailure(e.report)
+			} else if result == nil {
+				// Protection is still installed: the stop did not clean up.
+				result = fault("cleanup_failed_run_recover", false)
+			}
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
