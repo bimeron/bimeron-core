@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,22 @@ import (
 	"bimeron/internal/control"
 	"bimeron/internal/displaytext"
 )
+
+func TestControlStartFailureOutput(t *testing.T) {
+	err := errors.New("session_start_failed")
+	a := control.Response{Error: err.Error(), Status: core.Status{KillSwitch: core.KillSwitchResidual}}
+	for _, reason := range []string{"", "unknown", "cleanup_failed_run_recover"} {
+		a.StartFailureReason = reason
+		got := controlCommandError("start", a, err)
+		want := err.Error()
+		if reason == "cleanup_failed_run_recover" {
+			want += ": cleanup_failed_run_recover (kill switch: residual)"
+		}
+		if !errors.Is(got, err) || got.Error() != want {
+			t.Fatalf("reason %q: got %v, want %s", reason, got, want)
+		}
+	}
+}
 
 // hostile holds ESC, OSC, CSI, BEL, BS, C1 CSI, an RLO override and CR LF.
 var hostile = "\x1b]0;title\x07x\x1b[2J" + string(rune(0x9b)) + "31m" + string(rune(0x202E)) + "\r\nfake\b"

@@ -99,6 +99,15 @@ Check the code, not console text. Connection-failure details are available throu
 Status.LastError and events; display a generic message for an unknown diagnostic
 code. Responses do not contain secrets or configuration contents.
 
+When daemon `start` or `resume_update` returns `session_start_failed`, the
+optional `start_failure_reason` identifies an immediate protection failure.
+Its values are `kill_switch_inspect_failed`, `kill_switch_arm_failed_run_recover`,
+`kill_switch_pending_run_recover`, and `cleanup_failed_run_recover`. Read
+`status.KillSwitch` from the same reply for the observed protection state.
+An absent reason preserves the generic error. A refusal to replace held
+protection keeps the existing `kill_switch_held` error. After an accepted
+start, monitor status and events for subsequent connection failures.
+
 Response `error` values are catalog codes, of kind `control` except
 `ikev2_requires_foreground_user_session`, which is of kind `connection`. `Status.LastError`
 and event `LastError` values are catalog codes, usually of kind `connection`;

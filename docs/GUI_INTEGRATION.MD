@@ -422,7 +422,7 @@ disconnected": kill switch filters may remain after a process crash.
 | `session_already_running` | Reread `status`; do not start a second process |
 | `kill_switch_held` | A failed session holds the kill switch and the new profile does not keep it; offer `stop` first |
 | `reconnect_not_pending` | No recovery wait is pending and no failed session is held; reread `status` |
-| `session_start_failed` | Reread `status` and `LastError` |
+| `session_start_failed` | Read optional `start_failure_reason` and `status.KillSwitch` from the reply. For an accepted start, monitor `status.LastError` and events |
 | `session_stop_failed` | Show a cleanup problem; do not report a successful disconnect |
 | `daemon_shutting_down` | Wait for exit and reconnect to IPC later |
 | `stale_instance`, `stale_session` | A guarded request used outdated state; reread `hello` and `status` |

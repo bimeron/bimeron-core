@@ -360,6 +360,26 @@ func TestReconnectNowAndHeldStartGuards(t *testing.T) {
 	e.refuse = core.ErrKillSwitchHeld
 	e.mu.Unlock()
 	check(call("start", s.instance, ""), "kill_switch_held")
+	for _, reason := range []string{"kill_switch_inspect_failed", "kill_switch_arm_failed_run_recover", "kill_switch_pending_run_recover", "cleanup_failed_run_recover", "unclassified"} {
+		e.refuse = fmt.Errorf("%s", reason)
+		a := call("start", s.instance, "")
+		check(a, "session_start_failed")
+		want := reason
+		if reason == "unclassified" {
+			want = ""
+		}
+		if a.StartFailureReason != want || a.Status.KillSwitch != core.KillSwitchHolding {
+			t.Fatalf("reason %q: got %+v", reason, a)
+		}
+		wire, err := json.Marshal(a)
+		if err != nil || strings.Contains(string(wire), "start_failure_reason") != (want != "") {
+			t.Fatalf("optional reason: %s, %v", wire, err)
+		}
+		var legacy struct{ Error string }
+		if err := json.Unmarshal(wire, &legacy); err != nil || legacy.Error != "session_start_failed" {
+			t.Fatal(legacy, err)
+		}
+	}
 	// An engine whose owner is exiting refuses with the shutdown code.
 	e.mu.Lock()
 	e.refuse = core.ErrEngineExiting

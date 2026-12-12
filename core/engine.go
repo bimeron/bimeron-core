@@ -219,7 +219,18 @@ func (e *Engine) Stats() telemetry.Snapshot {
 	return snapshot
 }
 
+// ProtectionStartFailureReason returns a documented control v1 reason or an empty string.
+func ProtectionStartFailureReason(code string) string {
+	switch code {
+	case "kill_switch_inspect_failed", "kill_switch_arm_failed_run_recover",
+		"kill_switch_pending_run_recover", "cleanup_failed_run_recover":
+		return code
+	}
+	return ""
+}
+
 type runResult struct {
+	acquisitionFailure error
 	protectionAcquired bool
 	writeUpdateHold    func() error // set under mu before teardown commits to retention
 	done               chan struct{}
@@ -505,6 +516,12 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 			e.mu.Lock()
 			return ErrUpdateResumeConflict
 		}
+		if r.acquisitionFailure != nil {
+			e.mu.Unlock()
+			<-r.done
+			e.mu.Lock()
+			return r.acquisitionFailure
+		}
 	}
 	return nil
 }
@@ -768,6 +785,9 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 	}
 	releaseRun, err := b.Acquire(ctx)
 	if err != nil {
+		if ctx.Err() == nil && ProtectionStartFailureReason(err.Error()) != "" {
+			r.acquisitionFailure = err
+		}
 		if cfg.IKEv2 != nil && err.Error() == "ikev2_existing_kill_switch_requires_recovery" {
 			cfg.updateNative(func(n *NativeStatus) { n.WFP = "unknown"; n.DNS = "unknown"; n.RecoveryRequired = true })
 		}
