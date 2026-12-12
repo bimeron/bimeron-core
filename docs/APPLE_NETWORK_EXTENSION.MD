@@ -67,7 +67,7 @@ group; see [TN3137: On Mac keychain APIs and implementations](https://developer.
 
 ## Building on a Mac
 
-Requirements: macOS, Go 1.26.11 or newer, Xcode, and Python 3. The build targets
+Requirements: macOS, Go 1.26.12 or newer, Xcode, and Python 3. The build targets
 macOS 13.0 or later and was tested with the macOS 15.5 SDK and Xcode 16.4. To
 build and run the C ABI smoke test without installing the extension:
 
@@ -133,6 +133,10 @@ After signing, install the system extension bundle as
 /Applications/BimeronCore.app/Contents/MacOS/BimeronControl deactivate
 ```
 
+- `install` accepts up to 65,536 bytes each for the configuration file, each
+  external access key (including surrounding whitespace), and the expanded
+  profile (including line separators). Exceeding any limit preserves the
+  installed profile.
 - `activate` and `deactivate` apply only to the system extension; macOS may ask
   for confirmation in Privacy & Security or for a reboot.
 - `install` imports one profile without connecting and requires a disconnected
