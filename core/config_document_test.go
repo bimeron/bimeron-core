@@ -2,9 +2,70 @@ package core
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+
+	"bimeron/internal/routing"
 )
+
+func TestConfigDocumentReloadAfterRuleEdits(t *testing.T) {
+	const profile = `[Profile]
+Version=1
+Name=Editor test
+[AccessKey]
+SS=ss://aes-256-gcm:test@192.0.2.1:443
+[Interface]
+Mode=proxy
+Listen=127.0.0.1:7070
+[Routing]
+Default=direct
+[Rule]
+Domain=first.test
+Action=proxy
+[Rule]
+CIDR=198.51.100.0/24
+Action=block
+`
+	for name, newline := range map[string]string{"LF": "\n", "CRLF": "\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			data := []byte(strings.ReplaceAll(profile, "\n", newline))
+			before, err := LoadConfigData(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := ParseConfigDocument(data)
+			if err := doc.SetSectionField("Routing", "Default", "block"); err != nil {
+				t.Fatal(err)
+			}
+			if err := doc.InsertRule(1, "Domain", "inserted.test", "direct", true); err != nil {
+				t.Fatal(err)
+			}
+			if err := doc.DeleteRule(0); err != nil {
+				t.Fatal(err)
+			}
+			if err := doc.MoveRule(1, 0); err != nil {
+				t.Fatal(err)
+			}
+			after, err := LoadConfigData(doc.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy := after.Policy.Config()
+			want := []routing.Rule{
+				{CIDR: "198.51.100.0/24", Action: routing.Block},
+				{Domain: "inserted.test", Action: routing.Direct},
+			}
+			if policy.Default != routing.Block || !slices.Equal(policy.Rules, want) {
+				t.Fatalf("got routing %+v, want default block and rules %+v", policy, want)
+			}
+			if after.ProfileName != before.ProfileName || after.Mode != before.Mode || after.Listen != before.Listen {
+				t.Fatalf("profile name, mode, listen = %q, %q, %q; want %q, %q, %q",
+					after.ProfileName, after.Mode, after.Listen, before.ProfileName, before.Mode, before.Listen)
+			}
+		})
+	}
+}
 
 func TestConfigDocumentRoundTrip(t *testing.T) {
 	for _, text := range []string{"", "\ufeff[Profile]\r\nName = test\r\n\r\n[Future]\r\nOpaque = yes\r\n[Rule]\r\nCIDR = 10.0.0.0/8\r\nAction = direct", "# example\n# [Rule]\n# GeoSite = ads, future-group\n# # original comment\n# Action = block\n", string([]byte{0xff, 0, 10})} {
