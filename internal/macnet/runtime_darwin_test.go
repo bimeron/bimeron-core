@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,5 +39,24 @@ func TestRunCommandCancellationAndFailure(t *testing.T) {
 	}
 	if _, err := runCommand(context.Background(), "test-command", ""); err == nil || errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestRunCommandEnvironment(t *testing.T) {
+	t.Setenv("BIMERON_PARENT_MARKER", "parent-only")
+	t.Setenv("LC_ALL", "fr_FR.UTF-8")
+	t.Setenv("LANG", "fr_FR.UTF-8")
+	tools["test-env"] = "/usr/bin/env"
+	t.Cleanup(func() { delete(tools, "test-env") })
+
+	out, err := runCommand(context.Background(), "test-env", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	slices.Sort(got)
+	want := []string{"LANG=C", "LC_ALL=C", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	if !slices.Equal(got, want) {
+		t.Error("network utility environment differs from the expected PATH and C locale")
 	}
 }
