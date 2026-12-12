@@ -63,14 +63,26 @@ func TestFetchSSConfRedirectBoundary(t *testing.T) {
 		t.Run(fmt.Sprint(redirects), func(t *testing.T) {
 			const valid = "ss://aes-128-gcm:secret@127.0.0.1:443"
 			var requests atomic.Int32
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var secondOrigin string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := int(requests.Add(1))
+				if _, present := r.Header["Referer"]; present {
+					t.Errorf("request %d included Referer", n)
+				}
 				if n <= redirects {
-					http.Redirect(w, r, fmt.Sprintf("/secret/%d", n), http.StatusFound)
+					target := fmt.Sprintf("/secret/%d", n)
+					if n == 2 {
+						target = secondOrigin + target
+					}
+					http.Redirect(w, r, target, http.StatusFound)
 					return
 				}
 				w.Write([]byte(valid))
-			}))
+			})
+			second := httptest.NewTLSServer(handler)
+			defer second.Close()
+			secondOrigin = second.URL
+			server := httptest.NewTLSServer(handler)
 			defer server.Close()
 			b, profile, err := NewResolverWithTransport(server.Client().Transport).FetchSSConf(context.Background(), strings.Replace(server.URL, "https://", "ssconf://", 1))
 			if got := requests.Load(); got != 5 {
