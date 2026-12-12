@@ -39,11 +39,33 @@ func inlineProfile(_ path: String) throws -> Data {
     return Data(lines.joined(separator: "\n").utf8)
 }
 
-NETunnelProviderManager.loadAllFromPreferences { managers, error in
-    guard error == nil else { fail("cannot read VPN preferences; verify signing and provisioning") }
-    let matches = (managers ?? []).filter { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerBundle }
-    guard matches.count <= 1 else { fail("multiple Bimeron configurations found") }
+func loadManagers(_ completion: @escaping ([NETunnelProviderManager]) -> Void) {
+    NETunnelProviderManager.loadAllFromPreferences { managers, error in
+        guard error == nil, let managers = managers else { fail("cannot read VPN preferences; verify signing and provisioning") }
+        let matches = managers.filter { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerBundle }
+        guard matches.count <= 1 else { fail("multiple Bimeron configurations found") }
+        completion(matches)
+    }
+}
+
+func activeProfile(_ matches: [NETunnelProviderManager]) -> String? {
+    guard let manager = matches.first else { return nil }
+    guard let id = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["profile_id"] as? String,
+          UUID(uuidString: id) != nil else { fail("cannot identify the installed profile. VPN configuration retained") }
+    return id
+}
+
+let mutating = command == "install" || command == "remove"
+if mutating {
+    do { _ = try ProfileTransaction.lock(bundle: bundle) }
+    catch { fail("cannot lock profile changes (\(error.localizedDescription)). Retry install or remove") }
+}
+loadManagers { matches in
     let manager = matches.first ?? NETunnelProviderManager()
+    if mutating {
+        do { try ProfileTransaction.recover(bundle: bundle, active: activeProfile(matches)) }
+        catch { fail("cannot finish pending profile cleanup (\(error.localizedDescription)). Retry install or remove") }
+    }
     switch command {
     case "install":
         guard args.count == 3, manager.connection.status == .disconnected || manager.connection.status == .invalid else { fail("install requires a profile and disconnected session") }
@@ -53,25 +75,26 @@ NETunnelProviderManager.loadAllFromPreferences { managers, error in
             guard h != 0 else { fail("invalid profile; VPN mode and KillSwitch=false required") }
             _ = RLStop(h)
             let id = UUID().uuidString
-            try ProfileStore.write(id, data)
-            let previous = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["profile_id"] as? String
+            let transaction = ProfileTransaction(previous: activeProfile(matches), next: id)
+            try transaction.begin(bundle: bundle)
+            try ProfileStore.write(id, data, operation: transaction.operation)
             let config = NETunnelProviderProtocol()
             config.providerBundleIdentifier = providerBundle; config.serverAddress = "Bimeron"
             config.providerConfiguration = ["profile_id": id]
             manager.protocolConfiguration = config; manager.localizedDescription = "Bimeron Core"; manager.isEnabled = true
-            manager.saveToPreferences { error in
-                if error != nil {
-                    do { try ProfileStore.remove(id) }
-                    catch { fail("cannot save VPN preferences or remove the new Keychain profile (OSStatus \((error as NSError).code))") }
-                    fail("cannot save VPN preferences; verify provisioning")
+            manager.saveToPreferences { saveError in
+                loadManagers { saved in
+                    let active = activeProfile(saved)
+                    do { try ProfileTransaction.recover(bundle: bundle, active: active) }
+                    catch {
+                        let outcome = active == id ? "new VPN configuration saved" : "new VPN configuration was not installed"
+                        fail("\(outcome). Profile cleanup pending (\(error.localizedDescription)). Retry install or remove")
+                    }
+                    guard saveError == nil, active == id else { fail("cannot save VPN preferences; verify provisioning") }
+                    print("Bimeron Core VPN configuration registered"); exit(0)
                 }
-                if let old = previous {
-                    do { try ProfileStore.remove(old) }
-                    catch { fail("new VPN configuration saved, but the old Keychain profile could not be removed (OSStatus \((error as NSError).code))") }
-                }
-                print("Bimeron Core VPN configuration registered"); exit(0)
             }
-        } catch { fail("cannot import profile into shared Keychain") }
+        } catch { fail("cannot import profile (\(error.localizedDescription)). Retry install or remove") }
     case "start":
         guard !matches.isEmpty else { fail("install a profile first") }
         do {
