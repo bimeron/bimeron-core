@@ -60,8 +60,15 @@ NETunnelProviderManager.loadAllFromPreferences { managers, error in
             config.providerConfiguration = ["profile_id": id]
             manager.protocolConfiguration = config; manager.localizedDescription = "Bimeron Core"; manager.isEnabled = true
             manager.saveToPreferences { error in
-                if error != nil { ProfileStore.remove(id); fail("cannot save VPN preferences; verify provisioning") }
-                if let old = previous { ProfileStore.remove(old) }
+                if error != nil {
+                    do { try ProfileStore.remove(id) }
+                    catch { fail("cannot save VPN preferences or remove the new Keychain profile (OSStatus \((error as NSError).code))") }
+                    fail("cannot save VPN preferences; verify provisioning")
+                }
+                if let old = previous {
+                    do { try ProfileStore.remove(old) }
+                    catch { fail("new VPN configuration saved, but the old Keychain profile could not be removed (OSStatus \((error as NSError).code))") }
+                }
                 print("Bimeron Core VPN configuration registered"); exit(0)
             }
         } catch { fail("cannot import profile into shared Keychain") }
@@ -83,11 +90,16 @@ NETunnelProviderManager.loadAllFromPreferences { managers, error in
             }} catch { fail("core status unavailable") }
         } else { exit(0) }
     case "remove":
+        guard !matches.isEmpty else { print("Removed"); exit(0) }
         guard manager.connection.status == .disconnected || manager.connection.status == .invalid else { fail("stop VPN before removal") }
         let id = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["profile_id"] as? String
+        if let id = id {
+            do { try ProfileStore.remove(id) }
+            catch { fail("cannot remove Keychain profile (OSStatus \((error as NSError).code)). VPN configuration retained for retry") }
+        }
         manager.removeFromPreferences { error in
-            if error != nil { fail("cannot remove VPN configuration") }
-            if let id = id { ProfileStore.remove(id) }; print("Removed"); exit(0)
+            if error != nil { fail("cannot remove VPN configuration. Retry remove to finish cleanup") }
+            print("Removed"); exit(0)
         }
     default: fail("unknown command")
     }

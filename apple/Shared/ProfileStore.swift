@@ -25,5 +25,10 @@ enum ProfileStore {
             throw NSError(domain: "Bimeron", code: 2, userInfo: [NSLocalizedDescriptionKey: "Cannot store profile in shared Keychain"])
         }
     }
-    static func remove(_ id: String) { SecItemDelete(query(id) as CFDictionary) }
+    static func remove(_ id: String, delete: (CFDictionary) -> OSStatus = SecItemDelete) throws {
+        let status = delete(query(id) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
 }
