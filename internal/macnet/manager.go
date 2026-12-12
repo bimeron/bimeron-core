@@ -100,38 +100,67 @@ func (m *Manager) clearBypass(ctx context.Context, s *State) error {
 	if err != nil {
 		return err
 	}
-	index, _ := m.Index(b.Device)
-	for _, r := range rows {
-		if r.Prefix == "0.0.0.0/0" && r.Scoped && r.Device == b.Device && r.Gateway == b.Gateway && index == b.Index {
-			if _, err := m.command(ctx, "route", "-q", "-n", "delete", "-inet", "default", b.Gateway, "-ifscope", b.Device); err != nil {
-				return err
-			}
+	route, err := scopedDefault(rows, b.Device)
+	if err != nil {
+		return err
+	}
+	index, err := m.Index(b.Device)
+	if err != nil {
+		return err
+	}
+	if index != b.Index {
+		return fmt.Errorf("macOS bypass interface index changed")
+	}
+	if route != nil {
+		if route.Gateway != b.Gateway {
+			return fmt.Errorf("macos_scoped_route_conflict")
+		}
+		if _, err := m.command(ctx, "route", "-q", "-n", "delete", "-inet", "default", b.Gateway, "-ifscope", b.Device); err != nil {
+			return err
 		}
 	}
 	s.Bypass = nil
 	return m.save(s)
+}
+func scopedDefault(rows []Route, device string) (*Route, error) {
+	var found *Route
+	for i := range rows {
+		r := &rows[i]
+		if r.Prefix == "0.0.0.0/0" && r.Scoped && r.Device == device {
+			if found != nil {
+				return nil, fmt.Errorf("macos_scoped_route_conflict")
+			}
+			found = r
+		}
+	}
+	return found, nil
 }
 func (m *Manager) ensureBypass(ctx context.Context, s *State, device, gateway string) error {
 	index, err := m.Index(device)
 	if err != nil {
 		return err
 	}
-	if s.Bypass != nil && (s.Bypass.Device != device || s.Bypass.Gateway != gateway || s.Bypass.Index != index) {
-		if err := m.clearBypass(ctx, s); err != nil {
-			return err
-		}
-	}
 	rows, err := m.routes(ctx)
 	if err != nil {
 		return err
 	}
-	for _, r := range rows {
-		if r.Prefix == "0.0.0.0/0" && r.Scoped && r.Device == device {
-			if r.Gateway != gateway {
-				return fmt.Errorf("macos_scoped_route_conflict")
-			}
-			return nil
+	route, err := scopedDefault(rows, device)
+	if err != nil {
+		return err
+	}
+	old := s.Bypass
+	owned := old != nil && old.Device == device && old.Index == index && route != nil && old.Gateway == route.Gateway
+	if route != nil && route.Gateway != gateway && !owned {
+		return fmt.Errorf("macos_scoped_route_conflict")
+	}
+	if old != nil && (old.Device != device || old.Gateway != gateway || old.Index != index) {
+		if err := m.clearBypass(ctx, s); err != nil {
+			return err
 		}
+		return m.ensureBypass(ctx, s, device, gateway)
+	}
+	if route != nil {
+		return nil
 	}
 	s.Bypass = &BypassRoute{Device: device, Gateway: gateway, Index: index}
 	if err := m.save(s); err != nil {

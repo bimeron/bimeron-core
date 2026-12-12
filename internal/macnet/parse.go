@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -72,45 +73,65 @@ func normalizePrefix(s string) string {
 	}
 	return ""
 }
+
+var routeDevice = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*$`)
+var routeFlags = regexp.MustCompile(`^[A-Za-z0-9!]+$`)
+
 func ParseRoutes(text string) ([]Route, error) {
 	var result []Route
-	column := -1
-	headerFound := false
+	gateway, flags, device := -1, -1, -1
+	defaultPrefix := "0.0.0.0/0"
 	for _, line := range strings.Split(text, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
-		if fields[0] == "Destination" {
-			column = -1
-			for i, f := range fields {
-				if f == "Netif" || f == "Iface" {
-					column = i
-				}
-			}
-			headerFound = column >= 0
+		switch fields[0] {
+		case "Internet:":
+			defaultPrefix = "0.0.0.0/0"
 			continue
-		}
-		if column < 0 || len(fields) <= column {
+		case "Internet6:":
+			defaultPrefix = "::/0"
+			continue
+		case "Destination":
+			gateway = slices.Index(fields, "Gateway")
+			flags = slices.Index(fields, "Flags")
+			device = slices.Index(fields, "Netif")
+			if device < 0 {
+				device = slices.Index(fields, "Iface")
+			}
+			if min(gateway, flags, device) < 0 {
+				return nil, fmt.Errorf("unrecognized macOS routing table header")
+			}
 			continue
 		}
 		prefix := normalizePrefix(fields[0])
 		if fields[0] == "default" {
-			prefix = "0.0.0.0/0"
-			if strings.Contains(text, "Internet6:") {
-				prefix = "::/0"
-			}
+			prefix = defaultPrefix
 		}
 		if prefix == "" {
 			continue
 		}
-		row := Route{Prefix: prefix, Device: fields[column], Gateway: fields[1], Scoped: len(fields) > 2 && strings.Contains(fields[2], "I")}
-		if strings.HasPrefix(fields[1], "link#") {
-			row.Index, _ = strconv.Atoi(strings.TrimPrefix(fields[1], "link#"))
+		if device < 0 || len(fields) <= max(gateway, flags, device) {
+			if prefix == "0.0.0.0/0" || prefix == "::/0" {
+				return nil, fmt.Errorf("incomplete macOS default route")
+			}
+			continue
+		}
+		row := Route{Prefix: prefix, Device: fields[device], Gateway: fields[gateway], Scoped: strings.Contains(fields[flags], "I")}
+		if strings.HasPrefix(row.Gateway, "link#") {
+			row.Index, _ = strconv.Atoi(strings.TrimPrefix(row.Gateway, "link#"))
+		}
+		if prefix == "0.0.0.0/0" || prefix == "::/0" {
+			addr, err := netip.ParseAddr(row.Gateway)
+			if !routeDevice.MatchString(row.Device) || !routeFlags.MatchString(fields[flags]) ||
+				(row.Index <= 0 && (err != nil || addr.Is4() != (prefix == "0.0.0.0/0"))) {
+				return nil, fmt.Errorf("unrecognized macOS default route")
+			}
 		}
 		result = append(result, row)
 	}
-	if !headerFound {
+	if device < 0 {
 		return nil, fmt.Errorf("unrecognized macOS routing table")
 	}
 	return result, nil

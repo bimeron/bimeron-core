@@ -55,3 +55,15 @@ func TestDefaultRouteAndDNSValidation(t *testing.T) {
 		t.Fatal("accepted script injection ID")
 	}
 }
+
+func TestDefaultRouteColumns(t *testing.T) {
+	rows, err := ParseRoutes("Internet:\nDestination Iface Flags Gateway\ndefault en0 UGScI 192.0.2.1\nInternet6:\nDestination Flags Gateway Netif\ndefault UGcI fe80::1%en0 en0")
+	if err != nil || len(rows) != 2 || rows[0] != (Route{Prefix: "0.0.0.0/0", Device: "en0", Gateway: "192.0.2.1", Scoped: true}) || rows[1].Prefix != "::/0" {
+		t.Fatal(rows, err)
+	}
+	for _, table := range []string{"Destination Gateway Netif", "Destination Gateway Flags Netif\ndefault 192.0.2.1 UGScI"} {
+		if _, err := ParseRoutes(table); err == nil {
+			t.Fatal(table)
+		}
+	}
+}
