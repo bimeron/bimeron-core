@@ -32,13 +32,16 @@ type windowsPlatform struct {
 	policy           *routing.Policy
 	disableIPv6      bool
 	protectForwarded bool
-	guard            *killswitch.Guard
-	retain           bool
-	releaseErr       error // a failed removal, read after release returns
-	wintun           *ServiceWintun
-	wintunMode       string
-	wintunPrepare    *wintunPreparation
-	wintunGUID       windows.GUID
+	guard            interface {
+		Detach() error
+		Close() error
+	}
+	retain        bool
+	releaseErr    error // read after release returns
+	wintun        *ServiceWintun
+	wintunMode    string
+	wintunPrepare *wintunPreparation
+	wintunGUID    windows.GUID
 }
 
 var _ protectedPlatform = (*windowsPlatform)(nil)
@@ -98,7 +101,7 @@ func (p *windowsPlatform) Acquire(ctx context.Context) (func(), error) {
 	return func() {
 		if p.guard != nil {
 			if p.retain {
-				_ = p.guard.Detach()
+				p.releaseErr = p.guard.Detach()
 			} else {
 				// A failed removal leaves the persistent filters installed:
 				// the system stays fail-closed until Recover.
@@ -249,8 +252,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 			return nil, fault("kill_switch_arm_failed_run_recover", false)
 		}
 		// The new set replaced the previous rules; only its session is left.
-		_ = p.guard.Detach()
-		p.guard = armed
+		p.replaceGuard(armed, report)
 		report("kill_switch_active", "Kill switch active; protection survives process termination")
 		// Withdraw the interface permit before returning the adapter to idle
 		// or releasing its LUID. The rest of the protection stays active.
@@ -263,8 +265,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 				canRetain = false
 				return err
 			}
-			_ = p.guard.Detach()
-			p.guard = early
+			p.replaceGuard(early, report)
 			return nil
 		})
 	}
@@ -316,6 +317,14 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 		})
 	}
 	return owned, nil
+}
+
+func (p *windowsPlatform) replaceGuard(next *killswitch.Guard, report func(string, string)) {
+	previous := p.guard
+	p.guard = next
+	if previous.Detach() != nil {
+		reportDetachFailure(report)
+	}
 }
 
 func requestedWintunGUID(name string) (windows.GUID, error) {
