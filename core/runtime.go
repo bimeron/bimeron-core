@@ -574,6 +574,10 @@ func (proxyBackend) Open(ctx context.Context, c SessionConfig, report func(strin
 	defer cancel()
 	p, err := c.Resolve(resolveCtx)
 	if err != nil {
+		var hop *SSConfRedirectConsent
+		if errors.As(err, &hop) {
+			return nil, &stageError{code: "access_key_resolve_failed", cause: hop}
+		}
 		if accesskey.IsUnavailable(err) {
 			return nil, fault("access_key_unavailable", false)
 		}

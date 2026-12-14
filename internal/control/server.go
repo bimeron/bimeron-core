@@ -29,6 +29,8 @@ const Version = 1
 const maxRequest = 16 * 1024
 
 type Request struct {
+	SSConfOperation    string   `json:"ssconf_operation,omitempty"`
+	SSConfConsentID    string   `json:"ssconf_consent_id,omitempty"`
 	WintunAdapterMode  string   `json:"wintun_adapter_mode,omitempty"`
 	WintunAdapterToken string   `json:"wintun_adapter_token,omitempty"`
 	Operation          string   `json:"operation_id,omitempty"`
@@ -131,6 +133,7 @@ type statsSnapshotProvider interface {
 }
 
 type Server struct {
+	redirect                      *redirectAttempt // protected by command
 	observeWindowsNetwork         func(context.Context) windowsNetworkObservation
 	windowsNetworkObservationBusy atomic.Bool
 
@@ -334,7 +337,7 @@ func (s *Server) record(e core.Event) {
 }
 func (s *Server) dispatch(ctx context.Context, r Request) Response {
 	answer := Response{Version: Version, ID: r.ID, Instance: s.instance}
-	if r.Command == "start" || r.Command == "resume_update" || r.Command == "stop" || r.Command == "shutdown" || r.Command == "reconnect_now" || r.Command == "reset_wintun_adapter" {
+	if (r.Command == "status" && r.SSConfOperation != "") || r.Command == "start" || r.Command == "resume_update" || r.Command == "stop" || r.Command == "shutdown" || r.Command == "reconnect_now" || r.Command == "reset_wintun_adapter" {
 		s.command.Lock()
 		defer s.command.Unlock()
 	}
@@ -344,7 +347,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 		answer.Status = s.engine.Status()
 		return answer
 	}
-	if r.Version != Version {
+	if !validRedirectRequest(r) {
+		answer.Error = "invalid_request"
+	} else if r.Version != Version {
 		answer.Error = "unsupported_protocol"
 	} else if !s.foreground && (r.Installation != "" || r.PlanToken != "" || r.AcceptRevision != "") {
 		answer.Error = "invalid_request"
@@ -395,6 +400,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			answer.DaemonSessionGuards = !s.foreground
 			c := core.PlatformCapabilities()
+			if supportsRedirect() && !s.foreground {
+				c.SSConfRedirectConsent = 1
+			}
 			if s.observeWindowsNetwork != nil {
 				c.WindowsNetworkObservationContract = 1
 				c.WindowsNetworkRouteDetailsContract = 1
@@ -488,6 +496,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			}
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			c := core.PlatformCapabilities()
+			if supportsRedirect() && !s.foreground {
+				c.SSConfRedirectConsent = 1
+			}
 			if s.observeWindowsNetwork != nil {
 				c.WindowsNetworkObservationContract = 1
 				c.WindowsNetworkRouteDetailsContract = 1
@@ -569,6 +580,12 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				answer.Error = "daemon_shutting_down"
 				break
 			}
+			previous := s.redirect
+			if r.SSConfConsentID != "" && (previous == nil || previous.owner != r.SSConfOperation) {
+				answer.Error = "invalid_ssconf_consent"
+				break
+			}
+			s.redirect = nil
 			cfg, err := s.load(r.Config)
 			if err != nil {
 				answer.Error = "invalid_configuration"
@@ -588,7 +605,15 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 					}
 					err = s.engine.(updateResumeEngine).ResumeUpdate(ctx, cfg, r.ResidualProfile, r.ResidualGeneration)
 				} else {
+					attempt, ok := s.prepareRedirect(r, &cfg, previous)
+					if !ok {
+						answer.Error = "invalid_ssconf_consent"
+						break
+					}
 					err = s.engine.Start(ctx, cfg)
+					if err == nil {
+						s.redirect = attempt
+					}
 				}
 				if err != nil {
 					answer.Error = "session_start_failed"
@@ -608,6 +633,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				answer.Error = "invalid_request"
 				break
 			}
+			s.redirect = nil
 			// A user's stop wins over an update hold that has not applied yet.
 			s.cancelUpdateHold()
 			if err := s.engine.Stop(ctx); err != nil {
@@ -631,6 +657,12 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 		}
 	}
 	answer.Status = s.engine.Status()
+	if answer.Error == "" && r.SSConfOperation != "" && (r.Command == "status" || r.Command == "start") && s.redirect != nil && s.redirect.owner == r.SSConfOperation && answer.Status.State == core.Failed {
+		if challenge := s.redirect.challenge(s.now()); challenge != nil {
+			answer.Status.SSConfConsent = challenge
+			answer.Status.LastError = "ssconf_redirect_consent_required"
+		}
+	}
 	return answer
 }
 

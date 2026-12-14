@@ -711,3 +711,18 @@ type, identifier, sequence, and random payload. Core keeps the installed
 kill-switch rules in effect. Existing TCP diagnostics retain their original
 wire format. Clients can identify older Core builds by the absence of
 `endpoint_ping_version`.
+
+### SSConf redirect consent
+
+On Windows and Linux, a daemon advertising `capabilities.ssconfRedirectConsent = 1`
+accepts `ssconf_operation` on guarded manual `start` and on `status`. Generate 32
+random bytes per manual operation, encode them as 64 lowercase hex digits and keep
+them in memory. Poll status with the same operation. Keep the instance returned
+by the daemon and discard the operation when the instance or selected profile changes.
+
+Only the owner receives `status.LastError = "ssconf_redirect_consent_required"`
+and `status.SSConfConsent = {"id":"...","from":"https://a.example","to":"https://b.example"}`.
+On explicit confirmation repeat the guarded start with the original config, instance
+and operation, adding `ssconf_consent_id`. The challenge expires after five minutes.
+Each additional cross-origin redirect requires confirmation. A later resolution
+starts with fresh permissions. Never log or persist operation tokens.
