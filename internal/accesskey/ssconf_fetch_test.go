@@ -198,7 +198,7 @@ func TestSSConfConsentReplay(t *testing.T) {
 				if starts.Add(1) > 1 && mode == "changed" {
 					target = other.URL
 				}
-				http.Redirect(w, r, target+"/private?token=secret", 302)
+				http.Redirect(w, r, target+"/private?token=secret", http.StatusFound)
 			}))
 			defer source.Close()
 			resolver := NewResolverWithTransport(source.Client().Transport)
