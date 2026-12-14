@@ -15,6 +15,7 @@ type captivePortalState struct {
 	local    string
 	path     string
 	reported bool
+	attempt  uint64
 }
 
 // beginPortalAttempt binds evidence to both the inspected outbound path and
@@ -28,10 +29,15 @@ func (e *Engine) beginPortalAttempt(path string) func() {
 		e.clearPortalHintLocked()
 	}
 	network := e.portal
+	network.attempt++
+	attempt := network.attempt
 	e.mu.Unlock()
 	return func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if e.portal != network || network.attempt != attempt {
+			return
+		}
 		e.observePortalNetworkLocked(e.network())
 		if e.portal != network || !e.protected || e.stopRequested {
 			return
