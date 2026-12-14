@@ -490,6 +490,11 @@
       "en": "The VPN session ended unexpectedly. Connect again.",
       "ru": "Сеанс VPN неожиданно завершился. Подключитесь снова."
     },
+    "ssh_client_update_required": {
+      "kind": "connection",
+      "en": "Update Bimeron Desktop to use interactive SSH authentication.",
+      "ru": "Обновите Bimeron Desktop для интерактивной аутентификации по SSH."
+    },
     "ssh_connection_failed": {
       "kind": "connection",
       "en": "Could not connect to the SSH server. Check the server address, the user name, the key or password, and the server's host key.",

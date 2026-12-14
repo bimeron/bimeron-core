@@ -29,6 +29,7 @@ const Version = 1
 const maxRequest = 16 * 1024
 
 type Request struct {
+	SSHOperation       string   `json:"ssh_operation,omitempty"`
 	WintunAdapterMode  string   `json:"wintun_adapter_mode,omitempty"`
 	WintunAdapterToken string   `json:"wintun_adapter_token,omitempty"`
 	Operation          string   `json:"operation_id,omitempty"`
@@ -175,17 +176,28 @@ type Server struct {
 	// PeerProcess, when set, watches the process at the other end of a
 	// readiness connection; a hold then lasts only while that process lives.
 	PeerProcess func(net.Conn) ProcessWatch
-	// clock replaces time.Now in tests of the update hold window.
+	// clock replaces time.Now in deadline tests.
 	clock   func() time.Time
 	authMu  sync.Mutex
 	pending *pendingAuth
 }
+
+var errSSHTimeout = errors.New("SSH authentication timed out")
+
 type pendingAuth struct {
+	owner     string
+	ctx       context.Context
+	deadline  time.Time
+	err       error
 	challenge AuthChallenge
-	reply     chan []string
+	done      chan struct{}
+	answers   []string
 }
 
-func (s *Server) prompt(ctx context.Context, challenge sshtunnel.Challenge) ([]string, error) {
+func (s *Server) prompt(ctx context.Context, owner string, challenge sshtunnel.Challenge) ([]string, error) {
+	if owner == "" {
+		return nil, sshtunnel.ErrClientUpdateRequired
+	}
 	if len(challenge.Prompts) == 0 || len(challenge.Prompts) > 8 || len(challenge.Prompts) != len(challenge.Echo) {
 		return nil, fmt.Errorf("invalid SSH challenge")
 	}
@@ -198,30 +210,49 @@ func (s *Server) prompt(ctx context.Context, challenge sshtunnel.Challenge) ([]s
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, fmt.Errorf("SSH challenge unavailable")
 	}
-	p := &pendingAuth{challenge: AuthChallenge{ID: fmt.Sprintf("%x", id), Challenge: challenge}, reply: make(chan []string, 1)}
+	p := &pendingAuth{challenge: AuthChallenge{ID: fmt.Sprintf("%x", id), Challenge: challenge}, owner: owner, ctx: ctx, deadline: s.now().Add(2 * time.Minute), done: make(chan struct{})}
 	s.authMu.Lock()
+	s.expireAuth()
 	if s.pending != nil {
 		s.authMu.Unlock()
 		return nil, fmt.Errorf("SSH challenge already pending")
 	}
 	s.pending = p
+	timer := time.NewTimer(p.deadline.Sub(s.now()))
 	s.authMu.Unlock()
-	defer func() {
-		s.authMu.Lock()
-		if s.pending == p {
-			s.pending = nil
-		}
-		s.authMu.Unlock()
-	}()
-	timer := time.NewTimer(2 * time.Minute)
 	defer timer.Stop()
 	select {
-	case answers := <-p.reply:
-		return answers, nil
+	case <-p.done:
 	case <-ctx.Done():
-		return nil, ctx.Err()
 	case <-timer.C:
-		return nil, fmt.Errorf("SSH authentication timed out")
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.pending == p {
+		err := ctx.Err()
+		if err == nil {
+			err = errSSHTimeout
+		}
+		s.finishAuth(nil, err)
+	}
+	return p.answers, p.err
+}
+
+// Called with authMu held. Closing done publishes the single terminal result.
+func (s *Server) finishAuth(answers []string, err error) {
+	p := s.pending
+	s.pending = nil
+	p.answers, p.err = answers, err
+	close(p.done)
+}
+
+func (s *Server) expireAuth() {
+	if p := s.pending; p != nil {
+		if err := p.ctx.Err(); err != nil {
+			s.finishAuth(nil, err)
+		} else if !s.now().Before(p.deadline) {
+			s.finishAuth(nil, errSSHTimeout)
+		}
 	}
 }
 
@@ -353,6 +384,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 	} else if r.Command == "resume_update" && (s.foreground || r.Instance == "" || r.ResidualProfile == "" || r.ResidualGeneration == "") {
 		answer.Error = "invalid_request"
 	} else if !s.foreground && !validDaemonGuardRequest(r) {
+		answer.Error = "invalid_request"
+	} else if r.SSHOperation != "" && (!restoreID(r.SSHOperation) || (r.Command != "start" && r.Command != "resume_update" && r.Command != "auth_pending" && r.Command != "auth_reply")) {
 		answer.Error = "invalid_request"
 	} else if r.Command != "auth_reply" && (r.ChallengeID != "" || len(r.Answers) != 0) {
 		answer.Error = "invalid_request"
@@ -533,7 +566,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				break
 			}
 			s.authMu.Lock()
-			if s.pending != nil {
+			s.expireAuth()
+			if s.pending != nil && s.pending.owner == r.SSHOperation {
 				copy := s.pending.challenge
 				answer.Auth = &copy
 			}
@@ -544,8 +578,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				break
 			}
 			s.authMu.Lock()
+			s.expireAuth()
 			p := s.pending
-			if p == nil || p.challenge.ID != r.ChallengeID || len(r.Answers) != len(p.challenge.Prompts) {
+			if p == nil || p.owner != r.SSHOperation || p.challenge.ID != r.ChallengeID || len(r.Answers) != len(p.challenge.Prompts) {
 				answer.Error = "invalid_auth_challenge"
 			} else {
 				for _, value := range r.Answers {
@@ -555,8 +590,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 					}
 				}
 				if answer.Error == "" {
-					s.pending = nil
-					p.reply <- append([]string(nil), r.Answers...)
+					s.finishAuth(append([]string(nil), r.Answers...), nil)
 				}
 			}
 			s.authMu.Unlock()
@@ -578,7 +612,10 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 					answer.Error = "ikev2_requires_foreground_user_session"
 					break
 				}
-				cfg.SSHPrompt = s.prompt
+				owner := r.SSHOperation
+				cfg.SSHPrompt = func(ctx context.Context, challenge sshtunnel.Challenge) ([]string, error) {
+					return s.prompt(ctx, owner, challenge)
+				}
 				// The daemon's home and SSH agent are not reliably the GUI user's.
 				cfg.SSHDefaultKeys, cfg.SSHNoAgent = false, true
 				if r.Command == "resume_update" {
@@ -592,7 +629,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				}
 				if err != nil {
 					answer.Error = "session_start_failed"
-					if errors.Is(err, core.ErrUpdateResumeConflict) {
+					if errors.Is(err, sshtunnel.ErrClientUpdateRequired) {
+						answer.Error = sshtunnel.ErrClientUpdateRequired.Error()
+					} else if errors.Is(err, core.ErrUpdateResumeConflict) {
 						answer.Error = "update_resume_conflict"
 					} else if errors.Is(err, core.ErrSessionRunning) {
 						answer.Error = "session_already_running"

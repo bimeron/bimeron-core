@@ -39,6 +39,14 @@ Response: `version`, the same `id`, `instance` (the daemon process identifier),
 `session_bound_stats`, and `daemon_session_guards`. Existing Status/Event fields retain their capitalized Go
 names, such as `State`, `LastError`, and `Time`; other fields use JSON tags.
 
+For interactive SSH, require numeric `capabilities.sshOperation = 1`.
+Generate a fresh random 128-bit secret per start or resume attempt. Send its
+32 lowercase hexadecimal characters as `ssh_operation` on `start` or
+`resume_update` and on every corresponding poll and reply. Keep it in memory
+and exclude it from logs. Without the capability, ordinary operations remain
+available. A prompt on the new daemon without a secret fails with
+`ssh_client_update_required`. Never retry through unscoped authentication.
+
 The GUI first sends `hello` to obtain the version, instance identifier, platform
 capabilities, and status. An unsupported version returns `unsupported_protocol`.
 Reset the event cursor to 0 when instance changes. Events are a bounded history of
