@@ -3,6 +3,7 @@ package vpn
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -21,6 +22,8 @@ const DoHQueryTimeout = 8 * time.Second
 const dnsMediaType = "application/dns-message"
 const maxDNSMessage = 65535
 
+type dohRequestContextKey struct{}
+
 type dohAttempt struct {
 	url       string
 	transport *http.Transport
@@ -29,6 +32,22 @@ type dohAttempt struct {
 // DoHResolver owns the pools used for encrypted DNS in one upstream generation.
 type DoHResolver struct {
 	attempts []dohAttempt
+}
+
+// ProbeTLSConfig verifies the target identity without fetching missing certificates.
+func ProbeTLSConfig(host string) *tls.Config {
+	cfg := dohTLSConfig()
+	if cfg == nil {
+		return &tls.Config{ServerName: host}
+	}
+	verify := cfg.VerifyConnection
+	cfg.ServerName = host
+	cfg.VerifyConnection = func(state tls.ConnectionState) error {
+		// IP literals have no SNI but still require certificate identity verification.
+		state.ServerName = host
+		return verify(state)
+	}
+	return cfg
 }
 
 func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndpoint, disableIPv6 bool) *DoHResolver {
@@ -49,11 +68,15 @@ func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndp
 			target := net.JoinHostPort(ip.String(), port)
 			tr := &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					// net/http may detach its dial context from request cancellation.
+					if request, ok := ctx.Value(dohRequestContextKey{}).(context.Context); ok {
+						ctx = request
+					}
 					dialCtx, cancel := context.WithTimeout(ctx, dnsconfig.ExchangeTimeout)
 					defer cancel()
 					return dialer.DialStream(dialCtx, target)
 				},
-				TLSClientConfig:        dohTLSConfig(),
+				TLSClientConfig:        ProbeTLSConfig(u.Hostname()),
 				TLSHandshakeTimeout:    dnsconfig.ExchangeTimeout,
 				ForceAttemptHTTP2:      true,
 				DisableCompression:     true,
@@ -104,6 +127,7 @@ func (r *DoHResolver) Exchange(ctx context.Context, query []byte) ([]byte, error
 }
 
 func (a dohAttempt) exchange(ctx context.Context, query []byte, request dnsmessage.Message) []byte {
+	ctx = context.WithValue(ctx, dohRequestContextKey{}, ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.url, bytes.NewReader(query))
 	if err != nil {
 		return nil

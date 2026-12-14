@@ -3,14 +3,20 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"bimeron/internal/config"
+	"bimeron/internal/dnsconfig"
 )
 
 func TestCaptivePortalClearsDuringHeldFailure(t *testing.T) {
@@ -171,7 +177,7 @@ func TestCaptivePortalPhysicalHandshake(t *testing.T) {
 			cfg.portalAttempt = func(string) func() { return func() { suspected = true } }
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			_, _, _, _, err = prepareVPN(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil)
+			_, _, _, _, err = prepareVPNTransport(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil, true)
 			if err == nil || !strings.Contains(err.Error(), "transport_check_failed") {
 				t.Fatalf("prepareVPN error = %v", err)
 			}
@@ -199,8 +205,61 @@ func TestCaptivePortalCertificateForAnotherName(t *testing.T) {
 	cfg.portalAttempt = func(string) func() { return func() { suspected = true } }
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	_, _, _, _, err := prepareVPN(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil)
+	_, _, _, _, err := prepareVPNTransport(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil, true)
 	if err == nil || !suspected {
 		t.Fatalf("unexpected TLS result: error = %v, suspected = %v", err, suspected)
+	}
+}
+
+func TestPrepareVPNDefersProxyDial(t *testing.T) {
+	file, err := config.ParseData([]byte("[Profile]\nVersion = 1\n[AccessKey]\nHTTP = http://127.0.0.1:443\n[Interface]\nMode = vpn\nExternalProbe = off\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := FromConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	path := networkPath{dialer: net.Dialer{Control: func(string, string, syscall.RawConn) error {
+		attempts.Add(1)
+		return errors.New("unexpected dial during setup")
+	}}}
+	ctx := t.Context()
+	h, _, _, _, err := prepareVPN(ctx, ctx, cfg, path, func(string, string) {}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if attempts.Load() != 0 {
+		t.Fatalf("setup made %d dial attempts", attempts.Load())
+	}
+}
+
+func TestPrepareVPNSetupError(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Resolve = func(context.Context) (Profile, error) { return Profile{}, errors.New("fixture failure") }
+	ctx := t.Context()
+	_, _, _, _, err := prepareVPN(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil)
+	if err == nil || !strings.Contains(err.Error(), "access_key_resolve_failed") {
+		t.Fatalf("setup error = %v", err)
+	}
+}
+
+func TestExplicitDoHFailure(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	cfg := DefaultConfig()
+	cfg.Resolve = func(context.Context) (Profile, error) {
+		return Profile{Type: "http", TCP: Endpoint{Host: "127.0.0.1", Port: server.Listener.Addr().(*net.TCPAddr).Port}}, nil
+	}
+	cfg.doh = []dnsconfig.DoHEndpoint{{URL: "https://resolver.test/dns-query", IPs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}}
+	err := CheckProfileDoH(t.Context(), cfg, nil)
+	if hits.Load() == 0 || err == nil || !strings.Contains(err.Error(), "doh_check_failed") {
+		t.Fatalf("hits = %d, error = %v", hits.Load(), err)
 	}
 }

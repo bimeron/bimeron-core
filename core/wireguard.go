@@ -10,7 +10,7 @@ import (
 	"bimeron/internal/captiveportal"
 	"bimeron/internal/dnsconfig"
 	"bimeron/internal/problem"
-	"bimeron/internal/vpn"
+
 	"bimeron/internal/wireguard"
 )
 
@@ -73,6 +73,6 @@ func startWireGuard(ctx context.Context, c SessionConfig, p Profile, outbound ne
 		}
 		return nil, fault("wireguard_handshake_timeout", true)
 	}
-	client.DoH = vpn.NewDoHResolver(client.DNSDialer(), c.doh, c.DisableIPv6)
+	client.ConfigureDoH(c.doh, c.DisableIPv6)
 	return client, nil
 }

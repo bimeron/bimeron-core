@@ -59,7 +59,7 @@ func TestParseHeaderAcceptsTruncatedReply(t *testing.T) {
 
 func TestNXDOMAINStopsLookup(t *testing.T) {
 	c := &Client{}
-	if _, err := c.lookup(t.Context(), "bad name with spaces"); err == nil {
+	if _, err := c.lookup(t.Context(), "bad name with spaces", false); err == nil {
 		t.Fatal("invalid name resolved")
 	}
 }

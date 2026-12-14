@@ -92,8 +92,11 @@ type SessionConfig struct {
 	// stats is injected by Engine.Start and shared by every handler generation.
 	stats *telemetry.Counters
 	// endpointChanged publishes only transport addresses to local session status.
-	endpointChanged func(sessionEndpoints)
-	portalAttempt   func(string) func()
+	endpointChanged       func(sessionEndpoints)
+	automaticReachability bool
+	externalProbeURLs     []string
+	reachability          func(string)
+	portalAttempt         func(string) func()
 }
 
 func DefaultConfig() SessionConfig {
@@ -281,7 +284,7 @@ func FromConfig(c *config.File) (SessionConfig, error) {
 		doh[i].IPs = slices.Clone(doh[i].IPs)
 	}
 	return SessionConfig{ProfileName: copy.Name, Mode: copy.Tunnel.Mode, Name: name, Listen: copy.Tunnel.Listen, ListenUsername: copy.Tunnel.ListenUsername, ListenPassword: copy.Tunnel.ListenPassword, MTU: mtu, adapterAlias: alias,
-		DNS: dns, doh: doh, DisableIPv6: copy.Tunnel.IPv6 == "disable", KillSwitch: copy.Tunnel.KillSwitch, ForwardedTraffic: copy.Tunnel.ForwardedTraffic, Policy: p, Resolve: copy.Resolve, ResolveOnNetwork: copy.ResolveWithTransport, SSHDefaultKeys: true, AllowedIPsMode: copy.AllowedIPsMode}, nil
+		externalProbeURLs: slices.Clone(copy.ExternalProbeURLs), DNS: dns, doh: doh, DisableIPv6: copy.Tunnel.IPv6 == "disable", KillSwitch: copy.Tunnel.KillSwitch, ForwardedTraffic: copy.Tunnel.ForwardedTraffic, Policy: p, Resolve: copy.Resolve, ResolveOnNetwork: copy.ResolveWithTransport, SSHDefaultKeys: true, AllowedIPsMode: copy.AllowedIPsMode}, nil
 }
 
 // maxKeyFile matches the profile key-file limit.
