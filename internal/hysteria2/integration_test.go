@@ -1,6 +1,7 @@
 package hysteria2
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"runtime"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -20,6 +22,7 @@ import (
 
 	"bimeron/internal/accesskey"
 	"github.com/apernet/hysteria/core/v2/server"
+	"github.com/apernet/quic-go/quicvarint"
 )
 
 type testAuth struct{}
@@ -77,8 +80,9 @@ func testReferenceServerTCPUDP(t *testing.T, fp string) {
 		t.Fatal(err)
 	}
 	defer udp.Close()
+	const messageSize = 4096
 	go func() {
-		b := make([]byte, 2048)
+		b := make([]byte, messageSize)
 		for {
 			n, addr, err := udp.ReadFrom(b)
 			if err != nil {
@@ -87,31 +91,9 @@ func testReferenceServerTCPUDP(t *testing.T, fp string) {
 			_, _ = udp.WriteTo(b[:n], addr)
 		}
 	}()
-	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, roots := testCertificate(t)
-	var sawH3 atomic.Bool
-	s, err := server.NewServer(&server.Config{Conn: listener, TLSConfig: server.TLSConfig{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if hello.ServerName == "localhost" && len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == "h3" {
-			sawH3.Store(true)
-		}
-		return &cert, nil
-	}}, Authenticator: testAuth{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	go func() { _ = s.Serve() }()
-	host, portText, _ := net.SplitHostPort(listener.LocalAddr().String())
-	port, _ := strconv.Atoi(portText)
+	p, roots, sawH3 := startReferenceServer(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	p, err := accesskey.ParseHysteria2(fmt.Sprintf("hysteria2://%s?auth=fixture-pass&sni=localhost&insecure=0&alpn=h3", net.JoinHostPort(host, strconv.Itoa(port))))
-	if err != nil {
-		t.Fatal(err)
-	}
 	p.Hysteria2.Fingerprint = fp
 	if bad, err := newClient(ctx, p, net.Dialer{}, nil); err == nil {
 		_ = bad.Close()
@@ -162,11 +144,121 @@ func testReferenceServerTCPUDP(t *testing.T, fp string) {
 	}
 	defer packet.Close()
 	_ = packet.SetDeadline(time.Now().Add(3 * time.Second))
-	if _, err := packet.WriteTo([]byte("udp"), udp.LocalAddr()); err != nil {
+	headerSize := func(addr net.Addr) int {
+		n := len(addr.String())
+		return 4 + 2 + 1 + 1 + int(quicvarint.Len(uint64(n))) + n
+	}
+	dst := udp.LocalAddr()
+	payload := make([]byte, messageSize-headerSize(dst))
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	n, err := packet.WriteTo(payload, dst)
+	if err != nil || n != len(payload) || headerSize(dst)+n != messageSize {
+		t.Fatalf("WriteTo = %d, %v; want %d payload bytes", n, err, len(payload))
+	}
+	got := make([]byte, messageSize)
+	n, src, err := packet.ReadFrom(got)
+	if err != nil || src == nil || src.String() != dst.String() || n != len(payload) || headerSize(src)+n != messageSize || !bytes.Equal(got[:n], payload) {
+		t.Fatalf("UDP echo from %v: %d bytes, %v; want %d matching bytes from %v", src, n, err, len(payload), dst)
+	}
+}
+
+func startReferenceServer(t *testing.T) (accesskey.Profile, *x509.CertPool, *atomic.Bool) {
+	t.Helper()
+	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	n, _, err := packet.ReadFrom(b)
-	if err != nil || string(b[:n]) != "udp" {
-		t.Fatalf("UDP echo: %q, %v", b[:n], err)
+	cert, roots := testCertificate(t)
+	sawH3 := new(atomic.Bool)
+	s, err := server.NewServer(&server.Config{Conn: listener, TLSConfig: server.TLSConfig{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if hello.ServerName == "localhost" && len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == "h3" {
+			sawH3.Store(true)
+		}
+		return &cert, nil
+	}}, Authenticator: testAuth{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	go func() { _ = s.Serve() }()
+	host, portText, _ := net.SplitHostPort(listener.LocalAddr().String())
+	port, _ := strconv.Atoi(portText)
+	p, err := accesskey.ParseHysteria2(fmt.Sprintf("hysteria2://%s?auth=fixture-pass&sni=localhost&insecure=0&alpn=h3", net.JoinHostPort(host, strconv.Itoa(port))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, roots, sawH3
+}
+
+func TestClientCloseUnblocksPacketRead(t *testing.T) {
+	profile, roots, _ := startReferenceServer(t)
+	ctx := context.Background()
+	client, err := newClient(ctx, profile, net.Dialer{}, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = client.Close()
+		}
+	}()
+	packet, err := client.ListenPacket(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer packet.Close()
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := packet.ReadFrom(make([]byte, 1))
+		result <- err
+	}()
+
+	// Observe the specific reader parked in ReadFrom before closing the client.
+	// A signal before calling ReadFrom would still race with Client.Close.
+	stacks := make([]byte, 64<<10)
+	until := time.Now().Add(3 * time.Second)
+	for {
+		n := runtime.Stack(stacks, true)
+		parked := false
+		for _, stack := range bytes.Split(stacks[:n], []byte("\n\n")) {
+			header, frames, _ := bytes.Cut(stack, []byte("\n"))
+			if bytes.Contains(header, []byte("[select]")) &&
+				bytes.HasPrefix(frames, []byte("bimeron/internal/hysteria2.(*packetConn).ReadFrom(")) &&
+				bytes.Contains(frames, []byte("\nbimeron/internal/hysteria2.TestClientCloseUnblocksPacketRead.func")) {
+				parked = true
+				break
+			}
+		}
+		if parked {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("ReadFrom returned before Client.Close: %v", err)
+		default:
+		}
+		if time.Now().After(until) {
+			t.Fatal("reader did not park in ReadFrom")
+		}
+		if n == len(stacks) {
+			stacks = make([]byte, 2*len(stacks))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	closed = true
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("ReadFrom succeeded after Client.Close")
+		}
+		t.Logf("ReadFrom after Client.Close: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("Client.Close did not unblock ReadFrom")
 	}
 }
