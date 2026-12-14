@@ -43,7 +43,7 @@ func TestProbeHTTPS(t *testing.T) {
 		case "/ok":
 			w.WriteHeader(204)
 		case "/redirect":
-			http.Redirect(w, r, "/ok", 302)
+			http.Redirect(w, r, "/ok", http.StatusFound)
 		}
 	}))
 	defer srv.Close()

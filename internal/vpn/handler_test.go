@@ -196,12 +196,12 @@ func TestNetstackUDPOutline(t *testing.T) {
 			reply := append(append([]byte{}, plain[:7]...), []byte("pong")...)
 			unrelated := append([]byte{}, reply...)
 			unrelated[4]++
-			wrong, err := shadowsocks.Pack(make([]byte, 16384), unrelated, key)
-			if err == nil {
-				_, err = l.WriteTo(wrong, addr)
+			wrong, writeErr := shadowsocks.Pack(make([]byte, 16384), unrelated, key)
+			if writeErr == nil {
+				_, writeErr = l.WriteTo(wrong, addr)
 			}
-			if err != nil {
-				serverDone <- err
+			if writeErr != nil {
+				serverDone <- writeErr
 				return
 			}
 			encrypted, packErr := shadowsocks.Pack(make([]byte, 16384), reply, key)
