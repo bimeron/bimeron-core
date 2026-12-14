@@ -711,3 +711,7 @@ type, identifier, sequence, and random payload. Core keeps the installed
 kill-switch rules in effect. Existing TCP diagnostics retain their original
 wire format. Clients can identify older Core builds by the absence of
 `endpoint_ping_version`.
+
+## Local SOCKS credentials at daemon start
+
+On Windows and Linux the daemon advertises integer capability `socks_auth_start_v1: 1`. A client offers `socks_auth_start_v1: true` in a credential-free hello. After verifying the daemon instance, capability and acknowledgement, the client can send one guarded proxy start with a `socks_auth` object containing `username` and `password` on the same connection. A profile with explicit listener credentials cannot also take this object.
