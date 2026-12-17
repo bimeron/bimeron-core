@@ -11,7 +11,7 @@ import (
 
 func TestDocumentBridge(t *testing.T) {
 	profile := "\ufeff[Unknown]\r\nSecret = untouched\r\n[Routing]\r\nDefault = proxy\r\n[Rule]\r\nDomain=example.com\r\nAction=direct"
-	call := func(ops string) bridgeResponse {
+	call := func(t *testing.T, profile, ops string) bridgeResponse {
 		t.Helper()
 		p, _ := json.Marshal(profile)
 		var out bytes.Buffer
@@ -24,15 +24,34 @@ func TestDocumentBridge(t *testing.T) {
 		}
 		return r
 	}
-	r := call(`[]`)
+	r := call(t, profile, `[]`)
 	if r.Error != "" || *r.Profile != profile {
 		t.Fatalf("inspect: %+v", r)
 	}
-	r = call(`[{"op":"set_field","section":"Routing","key":"Default","value":"block"},{"op":"add","index":0,"matcher":"GeoIP","value":"ru","action":"direct","enabled":false},{"op":"move","index":0,"to":1},{"op":"delete","index":0}]`)
-	if r.Error != "" || !strings.Contains(*r.Profile, "Secret = untouched\r\n") || !strings.Contains(*r.Profile, "# GeoIP=ru\r\n") {
-		t.Fatalf("edit: %+v", r)
+	const input = "\ufeff[Unknown]\nSecret = untouched\n[Routing]\nDefault = proxy\n" +
+		"[Rule]\nDomain=keep.test\n# keep this comment \t\nAction=direct\n" +
+		"[Rule]\nDomain=drop.test\nAction=block\n[Tail]\nValue=end"
+	const want = "\ufeff[Unknown]\nSecret = untouched\n\n[Routing]\nDefault = \"block\"\n\n" +
+		"[Rule]\nDomain=keep.test\n# keep this comment \t\nAction=direct\n\n" +
+		"# [Rule]\n# GeoIP=ru\n# Action=direct\n\n[Tail]\nValue=end"
+	const ops = `[
+		{"op":"set_field","section":"Routing","key":"Default","value":"block"},
+		{"op":"add","index":0,"matcher":"GeoIP","value":"ru","action":"direct","enabled":false},
+		{"op":"move","index":0,"to":1},
+		{"op":"delete","index":2}
+	]`
+	for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			r := call(t, strings.ReplaceAll(input, "\n", eol), ops)
+			if r.Error != "" || r.Profile == nil {
+				t.Fatalf("edit failed: error=%q profile missing=%t", r.Error, r.Profile == nil)
+			}
+			if expected := strings.ReplaceAll(want, "\n", eol); *r.Profile != expected {
+				t.Fatalf("got  %q\nwant %q", *r.Profile, expected)
+			}
+		})
 	}
-	r = call(`[{"op":"delete","index":0},{"op":"delete","index":99}]`)
+	r = call(t, profile, `[{"op":"delete","index":0},{"op":"delete","index":99}]`)
 	if r.Error == "" || *r.Profile != profile {
 		t.Fatal("failed batch changed draft")
 	}
