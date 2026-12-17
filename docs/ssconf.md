@@ -16,3 +16,17 @@ Resolve has a 15-second total deadline, verified HTTPS, the existing redirect po
 Resolve is single-use, including failures. Cancel is idempotent and concurrent-safe; cancellation before success publication prevents success. Cancellation after success cannot mutate returned bytes. Hosts still need guards against stale results after network or lifecycle changes.
 
 This resolves configuration; it does not perform a proxy protocol handshake. Android API 26 binding requires a duplicated descriptor. Service-owned protection while the VPN is stopped remains a host integration concern. No Android SDK or device validation is included here.
+
+## Windows and Linux
+
+An HTTPS redirect to a different origin (scheme, host and effective port) stops
+before the destination receives a request. Without an interactive owner the
+resolver returns an SSConfRedirectConsent with From and To HTTPS origins.
+Session startup reports ssconf_redirect_consent_required as a permanent error.
+ResolveSSConfWithConsent lets a caller confirm a pair and replay the original
+source. Every hop is checked again. Approvals expire when the call returns.
+Declining returns no configuration. The caller keeps its prior selection,
+profile and schedule.
+
+Desktop stores SSConf as a profile key. Core resolves it when the connection
+starts. Desktop has no separate SSConf subscription refresh or consent dialog.

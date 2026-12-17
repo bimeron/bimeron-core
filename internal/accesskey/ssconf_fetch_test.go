@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,7 +64,7 @@ func TestFetchSSConfRedirectBoundary(t *testing.T) {
 		t.Run(fmt.Sprint(redirects), func(t *testing.T) {
 			const valid = "ss://aes-128-gcm:secret@127.0.0.1:443"
 			var requests atomic.Int32
-			var secondOrigin string
+
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := int(requests.Add(1))
 				if _, present := r.Header["Referer"]; present {
@@ -71,17 +72,13 @@ func TestFetchSSConfRedirectBoundary(t *testing.T) {
 				}
 				if n <= redirects {
 					target := fmt.Sprintf("/secret/%d", n)
-					if n == 2 {
-						target = secondOrigin + target
-					}
+
 					http.Redirect(w, r, target, http.StatusFound)
 					return
 				}
 				w.Write([]byte(valid))
 			})
-			second := httptest.NewTLSServer(handler)
-			defer second.Close()
-			secondOrigin = second.URL
+
 			server := httptest.NewTLSServer(handler)
 			defer server.Close()
 			b, profile, err := NewResolverWithTransport(server.Client().Transport).FetchSSConf(context.Background(), strings.Replace(server.URL, "https://", "ssconf://", 1))
@@ -173,6 +170,73 @@ func TestFetchSSConfClassifiesDNSAndTimeouts(t *testing.T) {
 			var raw *url.Error
 			if errors.As(err, &raw) || strings.Contains(err.Error(), "private") {
 				t.Fatalf("diagnostic exposes the request: %v", err)
+			}
+		})
+	}
+}
+
+func TestSSConfConsentReplay(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		t.Skip("desktop policy")
+	}
+	for _, mode := range []string{"background", "decline", "accept", "changed"} {
+		t.Run(mode, func(t *testing.T) {
+			var starts, hits atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if r.Referer() != "" {
+					t.Error("redirect disclosed Referer")
+				}
+				fmt.Fprint(w, "ss://aes-128-gcm:secret@127.0.0.1:443")
+			})
+			first := httptest.NewTLSServer(handler)
+			defer first.Close()
+			other := httptest.NewTLSServer(handler)
+			defer other.Close()
+			source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				target := first.URL
+				if starts.Add(1) > 1 && mode == "changed" {
+					target = other.URL
+				}
+				http.Redirect(w, r, target+"/private?token=secret", http.StatusFound)
+			}))
+			defer source.Close()
+			resolver := NewResolverWithTransport(source.Client().Transport)
+			key := strings.Replace(source.URL, "https:", "ssconf:", 1) + "/source?secret"
+			prompts := 0
+			var confirm func(RedirectConsent) bool
+			if mode != "background" {
+				confirm = func(h RedirectConsent) bool {
+					prompts++
+					want := first.URL
+					if prompts == 2 {
+						want = other.URL
+					}
+					if h.From != source.URL || h.To != want || hits.Load() != 0 {
+						t.Fatal("unexpected prompt or early request")
+					}
+					return mode != "decline" && prompts == 1
+				}
+			}
+			b, _, err := resolver.FetchSSConfWithConsent(context.Background(), key, confirm)
+			if mode == "accept" {
+				if err != nil || len(b) == 0 || starts.Load() != 2 || hits.Load() != 1 {
+					t.Fatal("approved replay failed", err)
+				}
+				_, _, err = resolver.FetchSSConf(context.Background(), key)
+				if hits.Load() != 1 {
+					t.Fatal("approval escaped operation")
+				}
+			} else if b != nil || hits.Load() != 0 {
+				t.Fatal("unapproved content fetched")
+			}
+			var hop *RedirectConsent
+			if !errors.As(err, &hop) || hop.From != source.URL {
+				t.Fatal("missing safe state", err)
+			}
+			wantPrompts := map[string]int{"background": 0, "decline": 1, "accept": 1, "changed": 2}
+			if prompts != wantPrompts[mode] {
+				t.Fatal("unexpected prompt count", prompts)
 			}
 		})
 	}
