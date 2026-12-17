@@ -218,6 +218,7 @@ Example `hello` response from Windows (capability values vary by platform;
     "geodata_schema": "v2ray-protobuf",
     "app_split": false,
     "kill_switch": true,
+    "kill_switch_exceptions": ["loopback", "configured_direct_cidrs"],
     "daemon": true,
     "ikev2": {"supported": true, "foreground_only": true, "kill_switch": true, "dns_protection": true, "stats": false},
     "explicit_access": ["shadowsocks", "socks5", "http", "https", "vless", "ssh", "trojan", "naive", "masque", "hysteria2", "tuic", "anytls", "vmess", "naive_quic", "wireguard"],
@@ -276,6 +277,14 @@ means details are unavailable. Each array contains at most 32 entries.
 `complete: false` means some matches were omitted due to that limit or
 unavailable entry details. The existing `routes4` and `routes6` fields
 retain their full counts, or `null` on read failure.
+
+The Windows packet backend reports user-visible exceptions in
+`kill_switch_exceptions`. With protection active, `loopback` permits local
+connections over IPv4 and IPv6. With `configured_direct_cidrs`, direct
+routing rules can permit both outgoing connections to matching peers and
+incoming connections from them. DNS restrictions take priority over direct
+CIDR permits. An absent field means the backend or Core version did not
+report exception details.
 
 `reconnect_now` and `kill_switch_hold` describe the recovery contract (see
 [Reconnect recovery and kill switch hold](#reconnect-recovery-and-kill-switch-hold));
@@ -422,7 +431,7 @@ disconnected": kill switch filters may remain after a process crash.
 | `session_already_running` | Reread `status`; do not start a second process |
 | `kill_switch_held` | A failed session holds the kill switch and the new profile does not keep it; offer `stop` first |
 | `reconnect_not_pending` | No recovery wait is pending and no failed session is held; reread `status` |
-| `session_start_failed` | Reread `status` and `LastError` |
+| `session_start_failed` | Read optional `start_failure_reason` and `status.KillSwitch` from the reply. For an accepted start, monitor `status.LastError` and events |
 | `session_stop_failed` | Show a cleanup problem; do not report a successful disconnect |
 | `daemon_shutting_down` | Wait for exit and reconnect to IPC later |
 | `stale_instance`, `stale_session` | A guarded request used outdated state; reread `hello` and `status` |

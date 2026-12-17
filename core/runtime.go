@@ -58,8 +58,7 @@ type protectedPlatform interface {
 	// RetainProtection makes the pending release keep the protection
 	// installed: a handover to the next session or a failed cleanup.
 	RetainProtection()
-	// ReleaseError reports a failed removal by the last release; the
-	// protection then stays installed until recover.
+	// ReleaseError reports a failure removing protection or detaching a retained session.
 	ReleaseError() error
 }
 
@@ -124,7 +123,7 @@ func (b *vpnBackend) RetainProtection() {
 	}
 }
 
-// ReleaseError reports a failed removal of run-scoped protection.
+// ReleaseError returns the platform error from the last release.
 func (b *vpnBackend) ReleaseError() error {
 	if p, ok := b.platform.(protectedPlatform); ok {
 		return p.ReleaseError()
@@ -578,6 +577,10 @@ func (proxyBackend) Open(ctx context.Context, c SessionConfig, report func(strin
 	defer cancel()
 	p, err := c.Resolve(resolveCtx)
 	if err != nil {
+		var hop *SSConfRedirectConsent
+		if errors.As(err, &hop) {
+			return nil, &stageError{code: "access_key_resolve_failed", cause: hop}
+		}
 		if accesskey.IsUnavailable(err) {
 			return nil, fault("access_key_unavailable", false)
 		}
