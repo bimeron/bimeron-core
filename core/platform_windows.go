@@ -29,6 +29,7 @@ import (
 type windowsPlatform struct {
 	updateResume     *updateResume
 	killSwitch       bool
+	strictInbound    bool
 	policy           *routing.Policy
 	disableIPv6      bool
 	protectForwarded bool
@@ -46,7 +47,7 @@ var _ protectedPlatform = (*windowsPlatform)(nil)
 func init() { winTun.WintunTunnelType = windowsnet.TunnelType }
 
 func newPlatform(c SessionConfig) platform {
-	return &windowsPlatform{updateResume: c.updateResume, killSwitch: c.KillSwitch, policy: c.Policy, disableIPv6: c.DisableIPv6, protectForwarded: c.ForwardedTraffic != "off"}
+	return &windowsPlatform{updateResume: c.updateResume, killSwitch: c.KillSwitch, strictInbound: c.InboundPolicy == "strict", policy: c.Policy, disableIPv6: c.DisableIPv6, protectForwarded: c.ForwardedTraffic != "off"}
 }
 func (p *windowsPlatform) Protected() bool     { return p.guard != nil }
 func (p *windowsPlatform) RetainProtection()   { p.retain = true }
@@ -88,7 +89,7 @@ func (p *windowsPlatform) Acquire(ctx context.Context) (func(), error) {
 		// Protect the run before Inspect, key resolution, DNS or transport
 		// traffic. Without an adapter yet, only the tunnel permit is missing;
 		// the arm replaces protection retained by an earlier process in place.
-		guard, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded)
+		guard, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded, p.strictInbound)
 		if err != nil {
 			release()
 			return nil, fault("kill_switch_arm_failed_run_recover", false)
@@ -243,7 +244,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	// is configured. Neither rollback nor Close removes run protection.
 	if p.guard != nil {
 		report("kill_switch_arm", "Installing persistent Windows protection")
-		armed, armErr := killswitch.Arm(index, p.policy, p.disableIPv6, p.protectForwarded)
+		armed, armErr := killswitch.Arm(index, p.policy, p.disableIPv6, p.protectForwarded, p.strictInbound)
 		if armErr != nil {
 			// The failed attempt removed only itself; the previous set remains.
 			return nil, fault("kill_switch_arm_failed_run_recover", false)
@@ -258,7 +259,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 			if p.guard == nil {
 				return nil
 			}
-			early, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded)
+			early, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded, p.strictInbound)
 			if err != nil {
 				canRetain = false
 				return err

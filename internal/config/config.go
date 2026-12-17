@@ -99,6 +99,7 @@ type Parameters struct {
 type Tunnel struct {
 	DoH, DoHBootstrap *string
 	KillSwitch        bool
+	InboundPolicy     string
 	ForwardedTraffic  string
 	IPv6              string
 	Mode              string
@@ -243,6 +244,11 @@ func parse(b []byte) (*File, error) {
 					return nil, problem.New("boolean_invalid", "[Interface] KillSwitch must be true or false").In(section).At(key).AtLine(line)
 				}
 				c.Tunnel.KillSwitch = value == "true"
+			case "InboundPolicy":
+				if value != "strict" {
+					return nil, problem.New("choice_invalid", "InboundPolicy must be strict").In(section).At(key).AtLine(line).Arg("allowed", "strict")
+				}
+				c.Tunnel.InboundPolicy = value
 			case "ForwardedTraffic":
 				if value != "vpn-only" && value != "off" {
 					return nil, problem.New("choice_invalid", "ForwardedTraffic must be vpn-only or off").In(section).At(key).AtLine(line).Arg("allowed", "vpn-only, off")
@@ -720,6 +726,9 @@ func loadBaseBytes(c *File, path string, geoIP, geoSite []byte) (*File, error) {
 	}
 	if c.Tunnel.Mode != "vpn" && c.Tunnel.Mode != "proxy" {
 		return nil, problem.New("choice_invalid", "[Interface] Mode must be vpn or proxy").In("Interface").At("Mode").Arg("allowed", "vpn, proxy")
+	}
+	if c.Tunnel.InboundPolicy != "" && (c.Tunnel.Mode != "vpn" || !c.Tunnel.KillSwitch) {
+		return nil, problem.New("inbound_policy_requires_kill_switch", "InboundPolicy requires packet VPN with KillSwitch enabled").In("Interface").At("InboundPolicy")
 	}
 	if c.Tunnel.KillSwitch && c.Tunnel.Mode != "vpn" {
 		return nil, problem.New("kill_switch_requires_vpn", "KillSwitch requires Mode = vpn").In("Interface").At("KillSwitch").Also("Mode")
