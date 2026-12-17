@@ -23,6 +23,8 @@ type fakeAPI struct {
 	deleteErr             bool
 	hasProvider, hasLayer bool
 	closed                bool
+	closeErr              error
+	closes                int
 }
 
 func (f *fakeAPI) Transaction(fn func() error) error {
@@ -59,11 +61,12 @@ func (f *fakeAPI) DeleteRule(id wf.RuleID) error {
 func (f *fakeAPI) DeleteSublayer(wf.SublayerID) error { f.hasLayer = false; return nil }
 func (f *fakeAPI) DeleteProvider(wf.ProviderID) error { f.hasProvider = false; return nil }
 func (f *fakeAPI) Close() error {
+	f.closes++
 	if f.closed {
 		return errors.New("session already closed")
 	}
 	f.closed = true
-	return nil
+	return f.closeErr
 }
 func (f *fakeAPI) reopen() *fakeAPI { f.closed = false; return f }
 func priorRule() *wf.Rule {
@@ -369,15 +372,18 @@ func TestDetachKeepsProtectionUntilReplaced(t *testing.T) {
 	f := &fakeAPI{}
 	early := armFake(t, f, 0)
 	installed := len(f.rules)
-	if err := early.Detach(); err != nil || !f.closed || len(f.rules) != installed {
+	before := append([]*wf.Rule(nil), f.rules...)
+	f.closeErr = errors.New("close failed")
+	if err := early.Detach(); !errors.Is(err, f.closeErr) || !reflect.DeepEqual(before, f.rules) || !f.closed || len(f.rules) != installed {
 		t.Fatal("detach changed protection", err, f.closed, len(f.rules))
 	}
-	if err := early.Detach(); err != nil {
+	if err := early.Detach(); err != nil || f.closes != 1 {
 		t.Fatal("second detach failed", err)
 	}
 	if err := early.Close(); !errors.Is(err, errDetached) || len(f.rules) != installed {
 		t.Fatal("closing a detached guard removed protection", err, len(f.rules))
 	}
+	f.closeErr = nil
 	g := armFake(t, f.reopen(), 42)
 	if len(f.rules) != len(g.ids) || interfacePermits(f.rules) != 4 {
 		t.Fatal("new session did not replace detached protection", len(f.rules), len(g.ids))
