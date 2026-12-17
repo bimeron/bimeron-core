@@ -278,6 +278,31 @@ func TestConfigureRestoreDNSAndRoutes(t *testing.T) {
 		t.Fatal("journal leaked", s, err)
 	}
 }
+func TestRecoveryPreservesReplacementServiceDNS(t *testing.T) {
+	m, f := testMacManager(t)
+	ctx := context.Background()
+	if err := m.Configure(ctx, "utun3", 1420); err != nil {
+		t.Fatal(err)
+	}
+	const replacementID = "33333333-3333-3333-3333-333333333333"
+	f.names[replacementID] = f.names[wifiID]
+	delete(f.names, wifiID)
+	delete(f.dns, wifiID)
+	// Matching the tunnel settings makes UUID the deciding ownership check.
+	f.dns[replacementID] = []string{TunnelDNS}
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := m.Recover(ctx, false); err != nil {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		if !equal(f.dns[replacementID], []string{TunnelDNS}) {
+			t.Fatalf("attempt %d changed replacement DNS to %v", attempt, f.dns[replacementID])
+		}
+		if s, err := m.Load(); err != nil || s != nil {
+			t.Fatalf("attempt %d: journal %v, error %v", attempt, s, err)
+		}
+	}
+}
+
 func TestPartialRouteFailureRollsBack(t *testing.T) {
 	m, f := testMacManager(t)
 	f.fail = "add -inet6 -net ::/1"
@@ -308,8 +333,10 @@ func TestExternalDNSChangeIsPreserved(t *testing.T) {
 	if err := m.EnsureDNS(ctx); !errors.Is(err, ErrDNSConflict) {
 		t.Fatal("external update not detected", err)
 	}
-	if err := m.Recover(ctx, false); !errors.Is(err, ErrDNSConflict) {
-		t.Fatal(err)
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := m.Recover(ctx, false); !errors.Is(err, ErrDNSConflict) {
+			t.Fatalf("attempt %d: expected DNS conflict, got %v", attempt, err)
+		}
 	}
 	if f.dns[wifiID][0] != "8.8.8.8" || f.dns[ethernetID][0] != "9.9.9.9" {
 		t.Fatal("overwrote externally updated DNS or failed other restoration", f.dns)
