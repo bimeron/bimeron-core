@@ -8,6 +8,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let output = DispatchQueue(label: "Bimeron.packet-output")
     private let lock = NSLock()
     private var handle: UInt64 = 0
+    private var pendingStopHandle: UInt64 = 0
     private var timer: DispatchSourceTimer?
     private var monitor: NWPathMonitor?
     private var pendingStart: ((Error?) -> Void)?
@@ -19,6 +20,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         lifecycle.async {
             guard self.current() == 0 else { completionHandler(self.failure(1)); return }
+            if self.pendingStopHandle != 0 {
+                guard RLStop(self.pendingStopHandle) == 0 else {
+                    completionHandler(NSError(domain: "Bimeron", code: 10, userInfo: [
+                        NSLocalizedDescriptionKey: "Previous Core tunnel could not be stopped"
+                    ]))
+                    return
+                }
+                self.pendingStopHandle = 0
+            }
             self.pendingStart = completionHandler
             do {
                 guard self.current() == 0,
@@ -53,7 +63,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             } catch { self.abort(self.current()); self.finishStart(error) }
         }
     }
-    private func abort(_ h: UInt64) { setHandle(0); if h != 0 { _ = RLStop(h) }; timer?.cancel(); timer = nil }
+    private func abort(_ h: UInt64) {
+        setHandle(0)
+        timer?.cancel()
+        timer = nil
+        if h != 0, RLStop(h) != 0 { pendingStopHandle = h }
+    }
     private func waitForCore(_ h: UInt64) {
         let deadline = Date().addingTimeInterval(90)
         let t = DispatchSource.makeTimerSource(queue: lifecycle); timer = t

@@ -86,7 +86,13 @@ func TestCaptivePortalStatusAndEvents(t *testing.T) {
 	}
 	checkStatus(false)
 	attemptA := e.beginPortalAttempt("path A")
+	attemptB := e.beginPortalAttempt("path A")
 	attemptA()
+	checkStatus(false)
+	if e.Status().State != Connecting || len(e.events) != 0 {
+		t.Fatal("superseded attempt changed state or emitted an event")
+	}
+	attemptB()
 	e.beginPortalAttempt("path A")()
 	checkStatus(true)
 	countEvents(1)

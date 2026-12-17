@@ -39,7 +39,7 @@ func TestResolveSSConfRedirectControls(t *testing.T) {
 	network := PacketNetwork{Dialer: net.Dialer{Control: func(network, address string, raw syscall.RawConn) error { calls.Add(1); return nil }}}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	got, err := resolveSSConf(ctx, strings.Replace(start.URL, "https:", "ssconf:", 1), network, &tls.Config{RootCAs: roots})
+	got, err := fetchSSConf(ctx, strings.Replace(start.URL, "https:", "ssconf:", 1), network, &tls.Config{RootCAs: roots}, func(h SSConfRedirectConsent) bool { return h.From == start.URL && h.To == end.URL })
 	if err != nil || string(got) != body {
 		t.Fatalf("result %q: %v", got, err)
 	}
