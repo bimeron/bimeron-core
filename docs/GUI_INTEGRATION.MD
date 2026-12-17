@@ -190,6 +190,14 @@ echoed in the response; it correlates requests but does not deduplicate them.
 are used only by `auth_reply`; see [CONTROL.MD](CONTROL.MD). Do not send fields
 the server does not know.
 
+For interactive SSH, require numeric `capabilities.sshOperation = 1`.
+Generate a fresh random 128-bit secret per start or resume attempt. Send its
+32 lowercase hexadecimal characters as `ssh_operation` on `start` or
+`resume_update` and on every corresponding poll and reply. Keep it in memory
+and exclude it from logs. Without the capability, ordinary operations remain
+available. A prompt on the new daemon without a secret fails with
+`ssh_client_update_required`. Never retry through unscoped authentication.
+
 Example `hello` response from Windows (capability values vary by platform;
 `core`, most `ikev2` fields, and other optional fields are omitted):
 
@@ -601,7 +609,7 @@ Before saving an import, run `bimeron validate --json` and confirm every
 [Trust files](DESKTOP_DOCUMENT_API.MD#trust-files).
 
 While connecting, poll the protected local control socket with
-`{"version":1,"command":"auth_pending"}`. If the reply contains `auth`, show
+`{"version":1,"command":"auth_pending","ssh_operation":"00000000000000000000000000000001"}`. If the reply contains `auth`, show
 each `prompts` entry with masking controlled by its matching `echo` value.
 Keyboard-interactive prompts come from the SSH server. Render them as plain
 text, never as markup, each in its own bidirectionally isolated block (for
@@ -612,12 +620,11 @@ control other than LF (a line break) and TAB, no DEL, no C1 control and no
 bidirectional formatting character, and replaced characters appear as U+FFFD.
 Older cores pass the server's text through, so the GUI must apply the same
 filter itself instead of relying on the core version.
-Send `{"version":1,"command":"auth_reply","challenge_id":"...","answers":["..."]}`.
+Send `{"version":1,"command":"auth_reply","ssh_operation":"00000000000000000000000000000001","challenge_id":"...","answers":["..."]}`.
 The supported challenge kinds are `key_passphrase`, `password`, and
 `keyboard_interactive`. An answer is used once and is never stored in the
 profile, GUI settings, logs, status, or diagnostics. The core times out the
-challenge after two minutes. Older cores reply `unknown_command` to
-`auth_pending`; hide interactive authentication for them. See
+challenge after two minutes. Hide interactive authentication when the core lacks the scoped capability. See
 [SSH.MD](SSH.MD) for the full wire contract, examples, and security limits.
 
 ### Trojan profile editor
