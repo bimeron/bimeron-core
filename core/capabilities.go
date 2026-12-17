@@ -49,6 +49,8 @@ type Capabilities struct {
 	// until an explicit stop, including recovery waits and failed, and that
 	// Status.KillSwitch publishes it.
 	KillSwitchHold bool `json:"kill_switch_hold"`
+	// KillSwitchExceptions lists user-visible exceptions for the packet backend.
+	KillSwitchExceptions []string `json:"kill_switch_exceptions,omitempty"`
 	// KillSwitchUpdateHold reports that the service accepts prepare_update and
 	// keeps kill switch protection across a client-requested service update
 	// (ADR 0041). Read it from the installed service before the update.
@@ -118,6 +120,7 @@ func PlatformCapabilities() Capabilities {
 	c := Capabilities{DoH: true, GeoIPSplit: true, GeoSiteSplit: true, GeoDataSchema: "v2ray-protobuf", Platform: runtime.GOOS, Proxy: true, IPv4: true, IPv6: true, IPSplit: true, Daemon: true, ExplicitAccess: slices.Clone(config.ExplicitAccess), AccessConversion: true, ReconnectNow: true, WireGuard: WireGuardSupport(), SOCKSAuth: true, DefaultDNS: slices.Clone(DefaultConfig().DNS)}
 	if runtime.GOOS == "windows" {
 		c.KillSwitchUpdateHold = true
+		c.KillSwitchExceptions = []string{"loopback", "configured_direct_cidrs"}
 		c.IKEv2 = IKEv2Capabilities{Supported: true, ForegroundOnly: true, PreconfiguredProfile: true, AdministratorRequired: true, KillSwitch: true, DNSProtection: true}
 	}
 	switch runtime.GOOS {

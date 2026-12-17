@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	"bimeron/internal/routing"
 	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
 )
@@ -437,6 +438,55 @@ func TestLiveCoreExceptionCondition(t *testing.T) {
 	}
 	if rules, err := owned(s); err != nil || len(rules) != 0 {
 		t.Fatal("aborted transaction left filters", len(rules), err)
+	}
+}
+
+func TestPacketKillSwitchExceptionRules(t *testing.T) {
+	p, err := routing.Compile(routing.Config{Default: routing.Proxy, Rules: []routing.Rule{
+		{CIDR: "192.0.2.0/24", Action: routing.Direct},
+		{CIDR: "2001:db8::/64", Action: routing.Direct},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Plan(p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeAPI{}
+	if _, err := arm(f, 42, "test-app", plan, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		layer                  wf.LayerID
+		loop, direct, fallback string
+	}{
+		{wf.LayerALEAuthConnectV4, "127.0.0.0/8", "192.0.2.0/24", "0.0.0.0/0"},
+		{wf.LayerALEAuthRecvAcceptV4, "127.0.0.0/8", "192.0.2.0/24", "0.0.0.0/0"},
+		{wf.LayerALEAuthConnectV6, "::1/128", "2001:db8::/64", "::/0"},
+		{wf.LayerALEAuthRecvAcceptV6, "::1/128", "2001:db8::/64", "::/0"},
+	} {
+		weights := map[string]uint64{}
+		for _, r := range f.rules {
+			if r.Layer != tc.layer || len(r.Conditions) != 1 {
+				continue
+			}
+			c := r.Conditions[0]
+			prefix, ok := c.Value.(netip.Prefix)
+			if !ok || c.Field != wf.FieldIPRemoteAddress || c.Op != wf.MatchTypeEqual {
+				continue
+			}
+			action := wf.ActionPermit
+			if prefix.String() == tc.fallback {
+				action = wf.ActionBlock
+			}
+			if r.Action == action {
+				weights[prefix.String()] = r.Weight
+			}
+		}
+		if weights[tc.fallback] == 0 || weights[tc.direct] <= weights[tc.fallback] || weights[tc.loop] <= weights[tc.direct] {
+			t.Fatalf("unexpected prefix rules on %v: %v", tc.layer, weights)
+		}
 	}
 }
 

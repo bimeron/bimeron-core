@@ -218,6 +218,7 @@ Example `hello` response from Windows (capability values vary by platform;
     "geodata_schema": "v2ray-protobuf",
     "app_split": false,
     "kill_switch": true,
+    "kill_switch_exceptions": ["loopback", "configured_direct_cidrs"],
     "daemon": true,
     "ikev2": {"supported": true, "foreground_only": true, "kill_switch": true, "dns_protection": true, "stats": false},
     "explicit_access": ["shadowsocks", "socks5", "http", "https", "vless", "ssh", "trojan", "naive", "masque", "hysteria2", "tuic", "anytls", "vmess", "naive_quic", "wireguard"],
@@ -276,6 +277,14 @@ means details are unavailable. Each array contains at most 32 entries.
 `complete: false` means some matches were omitted due to that limit or
 unavailable entry details. The existing `routes4` and `routes6` fields
 retain their full counts, or `null` on read failure.
+
+The Windows packet backend reports user-visible exceptions in
+`kill_switch_exceptions`. With protection active, `loopback` permits local
+connections over IPv4 and IPv6. With `configured_direct_cidrs`, direct
+routing rules can permit both outgoing connections to matching peers and
+incoming connections from them. DNS restrictions take priority over direct
+CIDR permits. An absent field means the backend or Core version did not
+report exception details.
 
 `reconnect_now` and `kill_switch_hold` describe the recovery contract (see
 [Reconnect recovery and kill switch hold](#reconnect-recovery-and-kill-switch-hold));
