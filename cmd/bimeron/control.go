@@ -49,10 +49,24 @@ func controlCommand(command string, args []string) error {
 	defer cancel()
 	a, err := control.Call(ctx, r)
 	if err != nil {
-		return err
+		return controlCommandError(command, a, err)
 	}
 	printControlResult(os.Stdout, command, a)
 	return nil
+}
+
+func controlCommandError(command string, a control.Response, err error) error {
+	if command != "start" || a.Error != "session_start_failed" || err.Error() != a.Error {
+		return err
+	}
+	if reason := core.ProtectionStartFailureReason(a.StartFailureReason); reason != "" {
+		switch a.Status.KillSwitch {
+		case core.KillSwitchActive, core.KillSwitchHolding, core.KillSwitchResidual:
+			return fmt.Errorf("%w: %s (kill switch: %s)", err, reason, a.Status.KillSwitch)
+		}
+		return fmt.Errorf("%w: %s", err, reason)
+	}
+	return err
 }
 
 // printControlResult prints the daemon's answer to a control command.

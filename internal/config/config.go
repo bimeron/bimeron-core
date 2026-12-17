@@ -4,6 +4,7 @@ package config
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -70,6 +71,8 @@ func ParseExternalProbe(value string) ([]string, error) {
 type File struct {
 	// ExternalProbeURLs is nil for automatic selection and empty for disabled probes.
 	ExternalProbeURLs []string
+	SSConfSource      [32]byte `json:"-"`
+	keyFileDigest     [32]byte
 	DoHEndpoints      []dnsconfig.DoHEndpoint
 	Version           int
 	Name              string
@@ -657,7 +660,12 @@ func Load(path string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadBytes(b, path, nil, nil)
+	c, err := loadBytes(b, path, nil, nil)
+	if err == nil && strings.HasPrefix(c.key, "ssconf://") {
+		data := sha256.Sum256(b)
+		c.SSConfSource = sha256.Sum256(append(data[:], c.keyFileDigest[:]...))
+	}
+	return c, err
 }
 
 // ParseData loads an in-memory configuration for sandboxed embedding. File
@@ -1178,6 +1186,7 @@ func loadBaseBytes(c *File, path string, geoIP, geoSite []byte) (*File, error) {
 		if ok, err := c.wireGuardFile(string(b)); ok {
 			return c, err
 		}
+		c.keyFileDigest = sha256.Sum256(b)
 		key = string(b)
 	}
 	c.key = strings.TrimSpace(strings.TrimPrefix(key, "\ufeff"))

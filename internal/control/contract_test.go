@@ -1,8 +1,12 @@
 package control
 
 import (
+	core "bimeron/core"
+	"bimeron/internal/problem"
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -113,5 +117,46 @@ func TestHandshakeIdentityAndCorrelation(t *testing.T) {
 	}
 	if got := s.dispatch(context.Background(), Request{Version: Version + 1, Command: "hello"}); got.Error != "unsupported_protocol" {
 		t.Fatal(got)
+	}
+}
+
+func TestControlFailureResponsePrivacy(t *testing.T) {
+	const detail = "/private/PROFILE_MARKER https://example.invalid/URL_MARKER PASSWORD_MARKER"
+	path, err := filepath.Abs("test.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		cause error
+		code  string
+		line  int
+	}{
+		{errors.New(detail), problem.Unclassified, 0},
+		{problem.New(detail, detail).AtLine(7), problem.Unclassified, 0},
+		{problem.New("interface_name_invalid", detail).At(detail).Arg("value", detail).AtLine(7), "interface_name_invalid", 7},
+	} {
+		s := NewServer(&fakeEngine{})
+		s.load = func(string) (core.SessionConfig, error) { return core.SessionConfig{}, tc.cause }
+		a := s.dispatch(context.Background(), Request{Version: Version, ID: "desktop", Command: "start", Config: path})
+		if a.Error != "invalid_configuration" || len(a.Problems) != 1 || a.Problems[0].Code != tc.code || a.Problems[0].Line != tc.line || a.Problems[0].Message == "" {
+			t.Fatal(a)
+		}
+		wire, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range []string{"PROFILE_MARKER", "URL_MARKER", "PASSWORD_MARKER"} {
+			if strings.Contains(string(wire), marker) {
+				t.Fatalf("serialized response contains %s", marker)
+			}
+		}
+	}
+	s := NewServer(&fakeEngine{})
+	for _, cause := range []string{"storage_failed", detail} {
+		s.WintunAdapterMode = func(string) (string, error) { return "", errors.New(cause) }
+		a := s.dispatch(context.Background(), Request{Version: Version, ID: "desktop", Command: "get_wintun_adapter_mode"})
+		if a.Error != "storage_failed" {
+			t.Fatal(a)
+		}
 	}
 }

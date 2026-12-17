@@ -393,7 +393,9 @@ func TestDNSExchangeWithNoDissociateStreamCredit(t *testing.T) {
 				if _, err := out.Write(append(frame, answer...)); err != nil {
 					t.Fatal(err)
 				}
-				if err := out.Close(); err != nil {
+				// The client can finish reading the frame and call CancelRead(0) before FIN.
+				peerCancel := &quic.StreamError{StreamID: out.StreamID(), Remote: true}
+				if err := out.Close(); err != nil && !errors.Is(context.Cause(out.Context()), peerCancel) {
 					t.Fatal(err)
 				}
 			}

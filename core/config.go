@@ -44,6 +44,7 @@ type IKEv2Config = systemvpn.Config
 // SessionConfig is copied by Start. Resolve must honor cancellation and must not
 // modify shared state. It is called again after every reconnect (refreshing ssconf).
 type SessionConfig struct {
+	SSConfSource           [32]byte `json:"-"`
 	updateResume           *updateResume
 	doh                    []dnsconfig.DoHEndpoint
 	retainNativeProtection func() bool
@@ -283,7 +284,7 @@ func FromConfig(c *config.File) (SessionConfig, error) {
 	for i := range doh {
 		doh[i].IPs = slices.Clone(doh[i].IPs)
 	}
-	return SessionConfig{ProfileName: copy.Name, Mode: copy.Tunnel.Mode, Name: name, Listen: copy.Tunnel.Listen, ListenUsername: copy.Tunnel.ListenUsername, ListenPassword: copy.Tunnel.ListenPassword, MTU: mtu, adapterAlias: alias,
+	return SessionConfig{SSConfSource: copy.SSConfSource, ProfileName: copy.Name, Mode: copy.Tunnel.Mode, Name: name, Listen: copy.Tunnel.Listen, ListenUsername: copy.Tunnel.ListenUsername, ListenPassword: copy.Tunnel.ListenPassword, MTU: mtu, adapterAlias: alias,
 		externalProbeURLs: slices.Clone(copy.ExternalProbeURLs), DNS: dns, doh: doh, DisableIPv6: copy.Tunnel.IPv6 == "disable", KillSwitch: copy.Tunnel.KillSwitch, ForwardedTraffic: copy.Tunnel.ForwardedTraffic, Policy: p, Resolve: copy.Resolve, ResolveOnNetwork: copy.ResolveWithTransport, SSHDefaultKeys: true, AllowedIPsMode: copy.AllowedIPsMode}, nil
 }
 

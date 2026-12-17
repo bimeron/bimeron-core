@@ -311,6 +311,7 @@ func TestSSHFailureRetryability(t *testing.T) {
 			code  string
 			retry bool
 		}{
+			{sshtunnel.ErrClientUpdateRequired, "ssh_client_update_required", false},
 			{sshtunnel.ErrNetwork, "ssh_network_failed", true},
 			{fmt.Errorf("wrapped: %w", sshtunnel.ErrNetwork), "ssh_network_failed", true},
 			{errors.New("SSH handshake or host-key verification failed"), "ssh_connection_failed", false},
