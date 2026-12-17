@@ -543,3 +543,40 @@ func TestRecoverGeneration(t *testing.T) {
 		t.Fatal("consumed generation accepted")
 	}
 }
+func TestGuardReplacementFailureAndRetry(t *testing.T) {
+	install := func(f *fakeAPI, plan []EgressRule) error {
+		return f.Transaction(func() error {
+			_, err := arm(f, 42, "test-app", plan, true)
+			return err
+		})
+	}
+	snapshot := func(f *fakeAPI) []wf.Rule {
+		var rules []wf.Rule
+		for _, r := range f.rules {
+			copy := *r
+			copy.ID = wf.RuleID{}
+			rules = append(rules, copy)
+		}
+		return rules
+	}
+	a := []EgressRule{{Prefix: netip.MustParsePrefix("192.0.2.0/24"), Allow: true, Weight: 10}}
+	b := []EgressRule{{Prefix: netip.MustParsePrefix("198.51.100.0/24"), Allow: true, Weight: 10}}
+	f, reference := &fakeAPI{}, &fakeAPI{}
+	if err := install(f, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(reference, b); err != nil {
+		t.Fatal(err)
+	}
+	wantA, wantB := snapshot(f), snapshot(reference)
+	if reflect.DeepEqual(wantA, wantB) {
+		t.Fatal("policies must differ")
+	}
+	f.failAt = f.adds + len(wantB)
+	if err := install(f, b); err == nil || !f.hasProvider || !f.hasLayer || !reflect.DeepEqual(snapshot(f), wantA) {
+		t.Fatal("failed replacement lost policy A", err)
+	}
+	if err := install(f, b); err != nil || !f.hasProvider || !f.hasLayer || !reflect.DeepEqual(snapshot(f), wantB) {
+		t.Fatal("retry did not install policy B", err)
+	}
+}
