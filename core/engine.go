@@ -45,9 +45,15 @@ type Event struct {
 	ErrorStage         string `json:",omitempty"`
 	LastErrorPermanent bool   `json:",omitempty"`
 }
+type SSConfConsent struct {
+	ID   string `json:"id"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
 type Status struct {
-	ReconnectAttempt int `json:",omitempty"`
-	ReconnectLimit   int `json:",omitempty"`
+	SSConfConsent    *SSConfConsent `json:",omitempty"`
+	ReconnectAttempt int            `json:",omitempty"`
+	ReconnectLimit   int            `json:",omitempty"`
 	// ReconnectCycle is the current or most recent recovery cycle after loss
 	// of an established session; omitted during initial connection attempts.
 	ReconnectCycle int `json:",omitempty"`

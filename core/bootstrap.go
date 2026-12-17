@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -51,6 +52,10 @@ func resolveOnPath(ctx context.Context, c SessionConfig, path networkPath) (Prof
 	}
 	p, err := resolve(ctx)
 	if err != nil {
+		var hop *SSConfRedirectConsent
+		if errors.As(err, &hop) {
+			return Profile{}, d, sessionEndpoints{}, &stageError{code: "access_key_resolve_failed", cause: hop}
+		}
 		if accesskey.IsUnavailable(err) {
 			return Profile{}, d, sessionEndpoints{}, fault("access_key_unavailable", false)
 		}
