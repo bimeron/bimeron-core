@@ -183,7 +183,7 @@ func newForegroundOwner(opts ForegroundOptions) (*Server, net.Listener, func(), 
 		return nil, nil, nil, err
 	}
 
-	if requester.ImageSHA256 != policy.GUIHash || requester.Created != opts.RequesterCreated || requester.SID != self.SID || requester.Session != self.Session {
+	if !matchingForegroundRequester(self, requester, policy.GUIHash, opts.RequesterCreated) {
 		releaseRequester()
 		releaseSelf()
 		return nil, nil, nil, errForegroundIdentity
@@ -214,4 +214,9 @@ func newForegroundOwner(opts ForegroundOptions) (*Server, net.Listener, func(), 
 
 	admitted = true
 	return server, l, func() { l.Close(); releaseRequester(); releaseSelf(); markerRelease() }, nil
+}
+
+func matchingForegroundRequester(owner, requester ProcessIdentity, guiHash string, created uint64) bool {
+	return requester.ImageSHA256 == guiHash && requester.Created == created &&
+		requester.SID == owner.SID && requester.Session == owner.Session
 }
