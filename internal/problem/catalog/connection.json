@@ -65,6 +65,11 @@
       "en": "The connection failed for an unexpected reason. Try again. If it keeps happening, collect diagnostics and report the problem.",
       "ru": "Подключение не удалось по непредвиденной причине. Попробуйте ещё раз. Если ошибка повторяется, соберите диагностику и сообщите о проблеме."
     },
+    "dns_restore_unconfirmed": {
+      "kind": "connection",
+      "en": "Bimeron could not verify the previous DNS change. Automatic recovery left the current settings in place. Check the tunnel adapter’s DNS settings before reconnecting.",
+      "ru": "Bimeron не смог подтвердить предыдущее изменение DNS. При восстановлении текущие настройки сохранились. Перед подключением проверьте настройки DNS туннельного адаптера."
+    },
     "dns_recovery_failed": {
       "kind": "connection",
       "en": "DNS settings left over from a previous session could not be restored. Run network recovery, then connect again.",

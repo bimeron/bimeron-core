@@ -711,3 +711,5 @@ type, identifier, sequence, and random payload. Core keeps the installed
 kill-switch rules in effect. Existing TCP diagnostics retain their original
 wire format. Clients can identify older Core builds by the absence of
 `endpoint_ping_version`.
+
+On Windows, `dns_restore_unconfirmed` means that Core recorded a DNS change but could not verify completion. Recovery preserves the affected adapter settings and journal. Check the tunnel adapter DNS settings before reconnecting. Confirmed changes on other adapters remain eligible for recovery.

@@ -559,7 +559,11 @@ func (c *cleanup) Close() error {
 	c.once.Do(func() {
 		for i := len(c.actions) - 1; i >= 0; i-- {
 			if err := c.actions[i](); err != nil {
-				c.err = fault("cleanup_failed_run_recover", false)
+				if err.Error() == "dns_restore_unconfirmed" {
+					c.err = fault("dns_restore_unconfirmed", false)
+				} else if c.err == nil {
+					c.err = fault("cleanup_failed_run_recover", false)
+				}
 			}
 		}
 	})
