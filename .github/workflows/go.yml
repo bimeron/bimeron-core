@@ -352,6 +352,8 @@ jobs:
         run: |
           CGO_ENABLED=0 go test ./internal/vpn -run '^TestDoH' -count=1
           CGO_ENABLED=1 go test ./internal/vpn -run '^TestDoHNativeTrust$' -count=1
+      - name: Check Packet Tunnel stop retries
+        run: bash apple/Tests/StopRetry/run.sh "$GITHUB_WORKSPACE"
       - name: Build system extension and check C ABI
         run: sh scripts/build-apple.sh
       - name: Build app extension and check C ABI
