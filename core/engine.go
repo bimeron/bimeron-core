@@ -45,9 +45,15 @@ type Event struct {
 	ErrorStage         string `json:",omitempty"`
 	LastErrorPermanent bool   `json:",omitempty"`
 }
+type SSConfConsent struct {
+	ID   string `json:"id"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
 type Status struct {
-	ReconnectAttempt int `json:",omitempty"`
-	ReconnectLimit   int `json:",omitempty"`
+	SSConfConsent    *SSConfConsent `json:",omitempty"`
+	ReconnectAttempt int            `json:",omitempty"`
+	ReconnectLimit   int            `json:",omitempty"`
 	// ReconnectCycle is the current or most recent recovery cycle after loss
 	// of an established session; omitted during initial connection attempts.
 	ReconnectCycle int `json:",omitempty"`
@@ -219,7 +225,18 @@ func (e *Engine) Stats() telemetry.Snapshot {
 	return snapshot
 }
 
+// ProtectionStartFailureReason returns a documented control v1 reason or an empty string.
+func ProtectionStartFailureReason(code string) string {
+	switch code {
+	case "kill_switch_inspect_failed", "kill_switch_arm_failed_run_recover",
+		"kill_switch_pending_run_recover", "cleanup_failed_run_recover":
+		return code
+	}
+	return ""
+}
+
 type runResult struct {
+	acquisitionFailure error
 	protectionAcquired bool
 	writeUpdateHold    func() error // set under mu before teardown commits to retention
 	done               chan struct{}
@@ -361,6 +378,10 @@ func (e *Engine) transitionLocked(state State, err error) {
 		e.status.NetworkHint = ""
 	}
 	e.emitLocked("state", string(state))
+}
+
+func reportDetachFailure(report func(string, string)) {
+	report("kill_switch_detach_failed", "Could not close the Windows filter session")
 }
 
 func (e *Engine) report(code, message string) {
@@ -507,6 +528,12 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 			<-r.done
 			e.mu.Lock()
 			return ErrUpdateResumeConflict
+		}
+		if r.acquisitionFailure != nil {
+			e.mu.Unlock()
+			<-r.done
+			e.mu.Lock()
+			return r.acquisitionFailure
 		}
 	}
 	return nil
@@ -737,9 +764,13 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 			}
 		}
 		release() // includes OS-thread-owned session lock; runs on this goroutine.
-		if owner != nil && !retained && owner.ReleaseError() != nil && result == nil {
-			// Protection is still installed: the stop did not clean up.
-			result = fault("cleanup_failed_run_recover", false)
+		if owner != nil && owner.ReleaseError() != nil {
+			if retained {
+				reportDetachFailure(e.report)
+			} else if result == nil {
+				// Protection is still installed: the stop did not clean up.
+				result = fault("cleanup_failed_run_recover", false)
+			}
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -771,6 +802,9 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 	}
 	releaseRun, err := b.Acquire(ctx)
 	if err != nil {
+		if ctx.Err() == nil && ProtectionStartFailureReason(err.Error()) != "" {
+			r.acquisitionFailure = err
+		}
 		if cfg.IKEv2 != nil && err.Error() == "ikev2_existing_kill_switch_requires_recovery" {
 			cfg.updateNative(func(n *NativeStatus) { n.WFP = "unknown"; n.DNS = "unknown"; n.RecoveryRequired = true })
 		}

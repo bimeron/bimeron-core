@@ -99,6 +99,15 @@ Check the code, not console text. Connection-failure details are available throu
 Status.LastError and events; display a generic message for an unknown diagnostic
 code. Responses do not contain secrets or configuration contents.
 
+When daemon `start` or `resume_update` returns `session_start_failed`, the
+optional `start_failure_reason` identifies an immediate protection failure.
+Its values are `kill_switch_inspect_failed`, `kill_switch_arm_failed_run_recover`,
+`kill_switch_pending_run_recover`, and `cleanup_failed_run_recover`. Read
+`status.KillSwitch` from the same reply for the observed protection state.
+An absent reason preserves the generic error. A refusal to replace held
+protection keeps the existing `kill_switch_held` error. After an accepted
+start, monitor status and events for subsequent connection failures.
+
 Response `error` values are catalog codes, of kind `control` except
 `ikev2_requires_foreground_user_session`, which is of kind `connection`. `Status.LastError`
 and event `LastError` values are catalog codes, usually of kind `connection`;
@@ -711,3 +720,22 @@ type, identifier, sequence, and random payload. Core keeps the installed
 kill-switch rules in effect. Existing TCP diagnostics retain their original
 wire format. Clients can identify older Core builds by the absence of
 `endpoint_ping_version`.
+
+### SSConf redirect consent
+
+On Windows and Linux, a daemon advertising `capabilities.ssconfRedirectConsent = 1`
+accepts `ssconf_operation` on guarded manual `start` and on `status`. Generate 32
+random bytes per manual operation, encode them as 64 lowercase hex digits and keep
+them in memory. Poll status with the same operation. Keep the instance returned
+by the daemon and discard the operation when the instance or selected profile changes.
+
+Only the owner receives `status.LastError = "ssconf_redirect_consent_required"`
+and `status.SSConfConsent = {"id":"...","from":"https://a.example","to":"https://b.example"}`.
+On explicit confirmation repeat the guarded start with the original config, instance
+and operation, adding `ssconf_consent_id`. The challenge expires after five minutes.
+Each additional cross-origin redirect requires confirmation. A later resolution
+starts with fresh permissions. Never log or persist operation tokens.
+
+## Local SOCKS credentials at daemon start
+
+On Windows and Linux the daemon advertises integer capability `socks_auth_start_v1: 1`. A client offers `socks_auth_start_v1: true` in a credential-free hello. After verifying the daemon instance, capability and acknowledgement, the client can send one guarded proxy start with a `socks_auth` object containing `username` and `password` on the same connection. A profile with explicit listener credentials cannot also take this object.

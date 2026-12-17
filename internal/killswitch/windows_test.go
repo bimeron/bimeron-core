@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	"bimeron/internal/routing"
 	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
 )
@@ -23,6 +24,8 @@ type fakeAPI struct {
 	deleteErr             bool
 	hasProvider, hasLayer bool
 	closed                bool
+	closeErr              error
+	closes                int
 }
 
 func (f *fakeAPI) Transaction(fn func() error) error {
@@ -59,11 +62,12 @@ func (f *fakeAPI) DeleteRule(id wf.RuleID) error {
 func (f *fakeAPI) DeleteSublayer(wf.SublayerID) error { f.hasLayer = false; return nil }
 func (f *fakeAPI) DeleteProvider(wf.ProviderID) error { f.hasProvider = false; return nil }
 func (f *fakeAPI) Close() error {
+	f.closes++
 	if f.closed {
 		return errors.New("session already closed")
 	}
 	f.closed = true
-	return nil
+	return f.closeErr
 }
 func (f *fakeAPI) reopen() *fakeAPI { f.closed = false; return f }
 func priorRule() *wf.Rule {
@@ -369,15 +373,18 @@ func TestDetachKeepsProtectionUntilReplaced(t *testing.T) {
 	f := &fakeAPI{}
 	early := armFake(t, f, 0)
 	installed := len(f.rules)
-	if err := early.Detach(); err != nil || !f.closed || len(f.rules) != installed {
+	before := append([]*wf.Rule(nil), f.rules...)
+	f.closeErr = errors.New("close failed")
+	if err := early.Detach(); !errors.Is(err, f.closeErr) || !reflect.DeepEqual(before, f.rules) || !f.closed || len(f.rules) != installed {
 		t.Fatal("detach changed protection", err, f.closed, len(f.rules))
 	}
-	if err := early.Detach(); err != nil {
+	if err := early.Detach(); err != nil || f.closes != 1 {
 		t.Fatal("second detach failed", err)
 	}
 	if err := early.Close(); !errors.Is(err, errDetached) || len(f.rules) != installed {
 		t.Fatal("closing a detached guard removed protection", err, len(f.rules))
 	}
+	f.closeErr = nil
 	g := armFake(t, f.reopen(), 42)
 	if len(f.rules) != len(g.ids) || interfacePermits(f.rules) != 4 {
 		t.Fatal("new session did not replace detached protection", len(f.rules), len(g.ids))
@@ -431,6 +438,55 @@ func TestLiveCoreExceptionCondition(t *testing.T) {
 	}
 	if rules, err := owned(s); err != nil || len(rules) != 0 {
 		t.Fatal("aborted transaction left filters", len(rules), err)
+	}
+}
+
+func TestPacketKillSwitchExceptionRules(t *testing.T) {
+	p, err := routing.Compile(routing.Config{Default: routing.Proxy, Rules: []routing.Rule{
+		{CIDR: "192.0.2.0/24", Action: routing.Direct},
+		{CIDR: "2001:db8::/64", Action: routing.Direct},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Plan(p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeAPI{}
+	if _, err := arm(f, 42, "test-app", plan, false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		layer                  wf.LayerID
+		loop, direct, fallback string
+	}{
+		{wf.LayerALEAuthConnectV4, "127.0.0.0/8", "192.0.2.0/24", "0.0.0.0/0"},
+		{wf.LayerALEAuthRecvAcceptV4, "127.0.0.0/8", "192.0.2.0/24", "0.0.0.0/0"},
+		{wf.LayerALEAuthConnectV6, "::1/128", "2001:db8::/64", "::/0"},
+		{wf.LayerALEAuthRecvAcceptV6, "::1/128", "2001:db8::/64", "::/0"},
+	} {
+		weights := map[string]uint64{}
+		for _, r := range f.rules {
+			if r.Layer != tc.layer || len(r.Conditions) != 1 {
+				continue
+			}
+			c := r.Conditions[0]
+			prefix, ok := c.Value.(netip.Prefix)
+			if !ok || c.Field != wf.FieldIPRemoteAddress || c.Op != wf.MatchTypeEqual {
+				continue
+			}
+			action := wf.ActionPermit
+			if prefix.String() == tc.fallback {
+				action = wf.ActionBlock
+			}
+			if r.Action == action {
+				weights[prefix.String()] = r.Weight
+			}
+		}
+		if weights[tc.fallback] == 0 || weights[tc.direct] <= weights[tc.fallback] || weights[tc.loop] <= weights[tc.direct] {
+			t.Fatalf("unexpected prefix rules on %v: %v", tc.layer, weights)
+		}
 	}
 }
 

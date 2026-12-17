@@ -299,6 +299,7 @@ type protectedBackend struct {
 	installed                   bool
 	releaseErr                  error
 	lastErr                     error
+	detachErr                   error
 	retain                      bool
 }
 
@@ -313,6 +314,7 @@ func (b *protectedBackend) Acquire(ctx context.Context) (func(), error) {
 		b.releases++
 		if b.retain {
 			b.retains++
+			b.lastErr = b.detachErr
 			return
 		}
 		if b.releaseErr != nil {
@@ -349,6 +351,17 @@ func awaitHeld(t *testing.T, e *Engine) Status {
 			t.Fatal("protection not held", e.Status())
 		case <-time.After(time.Millisecond):
 		}
+	}
+}
+
+func TestKillSwitchAcquisitionFailureRefusesStart(t *testing.T) {
+	const reason = "kill_switch_arm_failed_run_recover"
+	e := testEngine(fakeBackend{acquire: func(context.Context) (func(), error) { return nil, fault(reason, false) }})
+	if err := e.Start(testDeadline(t), killSwitchConfig()); err == nil || err.Error() != reason {
+		t.Fatalf("start returned %v", err)
+	}
+	if s := e.Status(); s.State != Failed || s.LastError != reason || s.KillSwitch == KillSwitchHolding {
+		t.Fatal(s)
 	}
 }
 
@@ -682,7 +695,7 @@ func TestLostAdapterRecreatesLinkUnderProtection(t *testing.T) {
 // active state, so a profile change leaves no unprotected gap.
 func TestKillSwitchHandoverFromConnectedSession(t *testing.T) {
 	var closes atomic.Int32
-	b := &protectedBackend{fakeBackend: fakeBackend{open: func(context.Context) (session, error) {
+	b := &protectedBackend{detachErr: errors.New("detach failed"), fakeBackend: fakeBackend{open: func(context.Context) (session, error) {
 		return fakeSession{close: func() error { closes.Add(1); return nil }}, nil
 	}}}
 	e := testEngine(b)
@@ -700,6 +713,16 @@ func TestKillSwitchHandoverFromConnectedSession(t *testing.T) {
 	awaitStatus(t, e, func(s Status) bool { return s.State == Connected })
 	if acquires, releases, retains, installed := b.snapshot(); acquires != 2 || releases != 1 || retains != 1 || !installed || closes.Load() != 1 {
 		t.Fatal("handover released protection", acquires, releases, retains, installed, closes.Load())
+	}
+	found := false
+	for len(e.Events()) > 0 {
+		event := <-e.Events()
+		if event.Code == "kill_switch_detach_failed" && event.Message == "Could not close the Windows filter session" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing retained release warning")
 	}
 	if err := e.Stop(ctx); err != nil {
 		t.Fatal(err)
