@@ -29,6 +29,7 @@ import (
 type windowsPlatform struct {
 	updateResume     *updateResume
 	killSwitch       bool
+	strictInbound    bool
 	policy           *routing.Policy
 	disableIPv6      bool
 	protectForwarded bool
@@ -49,7 +50,7 @@ var _ protectedPlatform = (*windowsPlatform)(nil)
 func init() { winTun.WintunTunnelType = windowsnet.TunnelType }
 
 func newPlatform(c SessionConfig) platform {
-	return &windowsPlatform{updateResume: c.updateResume, killSwitch: c.KillSwitch, policy: c.Policy, disableIPv6: c.DisableIPv6, protectForwarded: c.ForwardedTraffic != "off"}
+	return &windowsPlatform{updateResume: c.updateResume, killSwitch: c.KillSwitch, strictInbound: c.InboundPolicy == "strict", policy: c.Policy, disableIPv6: c.DisableIPv6, protectForwarded: c.ForwardedTraffic != "off"}
 }
 func (p *windowsPlatform) Protected() bool     { return p.guard != nil }
 func (p *windowsPlatform) RetainProtection()   { p.retain = true }
@@ -91,7 +92,7 @@ func (p *windowsPlatform) Acquire(ctx context.Context) (func(), error) {
 		// Protect the run before Inspect, key resolution, DNS or transport
 		// traffic. Without an adapter yet, only the tunnel permit is missing;
 		// the arm replaces protection retained by an earlier process in place.
-		guard, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded)
+		guard, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded, p.strictInbound)
 		if err != nil {
 			release()
 			return nil, fault("kill_switch_arm_failed_run_recover", false)
@@ -128,6 +129,9 @@ func (p *windowsPlatform) Inspect(ctx context.Context, name string, startup bool
 	}
 	s, err := windowsnet.ObserveWithIdleAdapter(ctx, name, startup, idle, idle != (windows.GUID{}) && p.wintunMode != WintunPerConnect)
 	if err != nil {
+		if errors.Is(err, windowsnet.ErrDNSRestoreUnconfirmed) {
+			return networkPath{}, fault("dns_restore_unconfirmed", false)
+		}
 		if strings.Contains(err.Error(), "DNS recovery failed") {
 			return networkPath{}, fault("dns_recovery_failed", false)
 		}
@@ -149,7 +153,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	owned := &cleanup{}
 	defer func() {
 		if err != nil {
-			if cleanupErr := owned.Close(); cleanupErr != nil {
+			if cleanupErr := owned.Close(); cleanupErr != nil && err.Error() != "dns_restore_unconfirmed" {
 				err = cleanupErr
 			}
 		}
@@ -246,7 +250,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	// is configured. Neither rollback nor Close removes run protection.
 	if p.guard != nil {
 		report("kill_switch_arm", "Installing persistent Windows protection")
-		armed, armErr := killswitch.Arm(index, p.policy, p.disableIPv6, p.protectForwarded)
+		armed, armErr := killswitch.Arm(index, p.policy, p.disableIPv6, p.protectForwarded, p.strictInbound)
 		if armErr != nil {
 			// The failed attempt removed only itself; the previous set remains.
 			return nil, fault("kill_switch_arm_failed_run_recover", false)
@@ -260,7 +264,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 			if p.guard == nil {
 				return nil
 			}
-			early, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded)
+			early, err := killswitch.Arm(0, p.policy, p.disableIPv6, p.protectForwarded, p.strictInbound)
 			if err != nil {
 				canRetain = false
 				return err
@@ -286,6 +290,9 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 		err := windowsnet.Cleanup(nc)
 		if err != nil {
 			canRetain = false
+			if errors.Is(err, windowsnet.ErrDNSRestoreUnconfirmed) {
+				return fault("dns_restore_unconfirmed", false)
+			}
 		}
 		return err
 	})
@@ -296,6 +303,9 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, context.Canceled
+		}
+		if errors.Is(err, windowsnet.ErrDNSRestoreUnconfirmed) {
+			return nil, fault("dns_restore_unconfirmed", false)
 		}
 		if strings.Contains(err.Error(), "effective NRPT policy") {
 			// The session rule was installed but Windows does not apply it,

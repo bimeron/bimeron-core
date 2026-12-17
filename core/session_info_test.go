@@ -131,3 +131,44 @@ func TestLoadConfigCarriesProfileIdentity(t *testing.T) {
 		t.Fatal("metadata exposes key or path")
 	}
 }
+
+func TestStrictInboundProfile(t *testing.T) {
+	const base = "[Profile]\nVersion=1\n[AccessKey]\nSS=ss://aes-256-gcm:example@127.0.0.1:8388\n[Interface]\nMode=vpn\nKillSwitch=true\n"
+	legacy, err := LoadConfigData([]byte(base))
+	if err != nil || legacy.InboundPolicy != "" {
+		t.Fatalf("legacy profile: %v", err)
+	}
+	doc := ParseConfigDocument([]byte(base))
+	if err := doc.SetSectionField("Interface", "InboundPolicy", "strict"); err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.SetSectionField("Profile", "Name", "Edited"); err != nil {
+		t.Fatal(err)
+	}
+	fields, err := doc.FieldsJSON()
+	if err != nil || !strings.Contains(fields, `"Interface/InboundPolicy":"strict"`) {
+		t.Fatalf("inspect: %v %s", err, fields)
+	}
+	cfg, err := LoadConfigData(doc.Bytes())
+	if err != nil || cfg.InboundPolicy != "strict" {
+		t.Fatalf("edited profile: %v", err)
+	}
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	// A nil engine makes any access to lifecycle or platform state fail the test.
+	if err := (*Engine)(nil).Start(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "inbound policy is unavailable") {
+		t.Fatalf("strict start: %v", err)
+	}
+	for _, profile := range []string{
+		base + "InboundPolicy=\n", base + "InboundPolicy=off\n",
+		base + "InboundPolicy=strict\nInboundPolicy=strict\n",
+		strings.Replace(base, "KillSwitch=true", "KillSwitch=false", 1) + "InboundPolicy=strict\n",
+		strings.Replace(base, "Mode=vpn", "Mode=proxy", 1) + "InboundPolicy=strict\n",
+		"[Profile]\nVersion=1\n[IKEv2]\nWindowsProfile=Corporate VPN\nServerName=vpn.example.com\n[Interface]\nInboundPolicy=strict\n",
+	} {
+		if _, err := LoadConfigData([]byte(profile)); err == nil {
+			t.Fatal("accepted invalid profile")
+		}
+	}
+}

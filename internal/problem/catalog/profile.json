@@ -1,5 +1,25 @@
 {
   "codes": {
+    "external_probe_invalid": {
+      "kind": "config",
+      "en": "Invalid external probe address.",
+      "ru": "Недопустимый адрес внешней пробы."
+    },
+    "external_probe_unsupported_mode": {
+      "kind": "config",
+      "en": "External probes require packet VPN mode on Windows or Linux.",
+      "ru": "Внешние пробы требуют пакетного режима VPN в Windows или Linux."
+    },
+    "inbound_policy_requires_kill_switch": {
+      "kind": "config",
+      "en": "InboundPolicy requires packet VPN with KillSwitch enabled",
+      "ru": "InboundPolicy требует пакетного VPN с включённым KillSwitch"
+    },
+    "inbound_policy_unavailable": {
+      "kind": "config",
+      "en": "Strict inbound policy is unavailable",
+      "ru": "Строгая политика входящего трафика недоступна"
+    },
     "doh_bootstrap_required": {
       "kind": "config",
       "en": "DoH requires DoHBootstrap",

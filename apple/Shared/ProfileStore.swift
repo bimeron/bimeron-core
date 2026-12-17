@@ -18,12 +18,20 @@ enum ProfileStore {
         }
         return data
     }
-    static func write(_ id: String, _ data: Data) throws {
+    static func write(_ id: String, _ data: Data, operation: UUID) throws {
         var q = query(id); q[kSecValueData as String] = data
+        q[kSecAttrGeneric as String] = Data(operation.uuidString.utf8)
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else {
             throw NSError(domain: "Bimeron", code: 2, userInfo: [NSLocalizedDescriptionKey: "Cannot store profile in shared Keychain"])
         }
     }
-    static func remove(_ id: String) { SecItemDelete(query(id) as CFDictionary) }
+    static func remove(_ id: String, operation: UUID? = nil, delete: (CFDictionary) -> OSStatus = SecItemDelete) throws {
+        var q = query(id)
+        if let operation = operation { q[kSecAttrGeneric as String] = Data(operation.uuidString.utf8) }
+        let status = delete(q as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
 }
