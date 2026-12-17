@@ -233,7 +233,8 @@ func TestHandshake(t *testing.T) {
 
 func TestHelloRetryRequest(t *testing.T) {
 	clientConf, serverConf := getTLSConfigs()
-	serverConf.CurvePreferences = []tls.CurveID{tls.CurveP384}
+	// The default client supports P-521 but sends no initial key share for it.
+	serverConf.CurvePreferences = []tls.CurveID{tls.CurveP521}
 	var helloRetryRequest bool
 	serverConf.GetCertificate = func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		helloRetryRequest = info.HelloRetryRequest
