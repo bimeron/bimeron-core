@@ -84,6 +84,9 @@ func sshOptions(c SessionConfig) sshtunnel.Options {
 // ssh_connection_failed code, unless the session opted in to host-key handling
 // (ssh_host_key_* codes) or is profile-only (ssh_known_hosts_missing).
 func sshFault(err error, c SessionConfig) error {
+	if errors.Is(err, sshtunnel.ErrClientUpdateRequired) {
+		return fault(sshtunnel.ErrClientUpdateRequired.Error(), false)
+	}
 	var hostKey *sshtunnel.HostKeyError
 	if (c.SSHHostKeys != nil || c.SSHProfileOnly) && errors.As(err, &hostKey) {
 		return fault(hostKey.Code, false)
