@@ -594,3 +594,55 @@ func TestResolvedDNSGuardInstallFailureRollsBack(t *testing.T) {
 		t.Fatal("incomplete rollback", s, err)
 	}
 }
+func TestGuardReplacementFailureAndRetry(t *testing.T) {
+	m, f, _ := testManager(t)
+	ctx := context.Background()
+	p, err := routing.Compile(routing.Config{Default: routing.Proxy, Rules: []routing.Rule{{CIDR: "192.0.2.0/24", Action: routing.Direct}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := Firewall("Bimeron", nil, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Firewall("Bimeron", p, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a == b {
+		t.Fatal("policies must differ")
+	}
+	const remove = "delete table inet " + FirewallTable + "\n"
+	var active string
+	var batches []string
+	m.Run = func(ctx context.Context, name, input string, args ...string) ([]byte, error) {
+		if name == "nft" && strings.Join(args, " ") != "-f -" && !strings.Contains(strings.Join(args, " "), "list table") {
+			t.Fatalf("unexpected nft operation %v", args)
+		}
+		out, err := f.run(ctx, name, input, args...)
+		if name == "nft" && strings.Join(args, " ") == "-f -" {
+			batches = append(batches, input)
+			if err == nil {
+				active = strings.TrimPrefix(input, remove)
+			}
+		}
+		return out, err
+	}
+	for _, step := range []struct {
+		policy      *routing.Policy
+		fail        bool
+		batch, want string
+	}{
+		{nil, false, a, a}, {p, true, remove + b, a}, {p, false, remove + b, b},
+	} {
+		batches = nil
+		f.fail = ""
+		if step.fail {
+			f.fail = "nft -f -"
+		}
+		err := m.Guard(ctx, "Bimeron", step.policy, true)
+		if (err != nil) != step.fail || !f.guard || active != step.want || len(batches) != 1 || batches[0] != step.batch {
+			t.Fatalf("unexpected guard replacement: err=%v active=%q batches=%q", err, active, batches)
+		}
+	}
+}
