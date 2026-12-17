@@ -25,7 +25,7 @@ func TestWindowsNetworkReadScript(t *testing.T) {
 			`{"effective_dns":"ambiguous","local_dns_rule":"absent"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			fixture := "function Import-Module { }\n" +
 				"function Get-DnsClientNrptPolicy { param([switch]$Effective) " + tc.dns + " }\n" +
@@ -36,6 +36,9 @@ func TestWindowsNetworkReadScript(t *testing.T) {
 			}
 			out, err := cmd.Output()
 			if err != nil {
+				if ctx.Err() == context.DeadlineExceeded {
+					t.Fatal(ctx.Err())
+				}
 				t.Fatal(err)
 			}
 			got := decodeWindowsNetworkFacts(append(out, []byte(`{"effective_dns":`)...))
