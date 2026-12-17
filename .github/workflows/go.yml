@@ -72,6 +72,18 @@ jobs:
             echo 'A GPL/LGPL-dependent VLESS module entered the build graph' >&2
             exit 1
           fi
+      - name: Check Windows release CLI excludes native enrollment
+        env:
+          GOOS: windows
+          CGO_ENABLED: '0'
+        run: |
+          for arch in amd64 arm64; do
+            deps="$(GOARCH="$arch" go list -deps -tags bimeron_windows_update_contract ./cmd/bimeron)" || exit 1
+            if grep -Fxq 'bimeron/internal/nativeenrollment' <<< "$deps"; then
+              echo "Windows/$arch CLI imports bimeron/internal/nativeenrollment" >&2
+              exit 1
+            fi
+          done
       - name: Verify compiled dependency notices
         run: |
           go list -deps -f '{{if .Module}}{{.Module.Path}}{{end}}' ./... | sort -u | while read -r module; do
