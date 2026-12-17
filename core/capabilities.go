@@ -59,7 +59,8 @@ type Capabilities struct {
 	KillSwitchUpdateResume bool `json:"kill_switch_update_resume,omitempty"`
 	// SOCKSAuth reports optional RFC 1929 username/password authentication
 	// on the proxy-mode listener ([Interface] ListenUsername/ListenPassword).
-	SOCKSAuth bool `json:"socks_auth"`
+	SOCKSAuth        bool `json:"socks_auth"`
+	SOCKSAuthStartV1 int  `json:"socks_auth_start_v1,omitempty"`
 	// DoH reports support for explicit VPN DNS-over-HTTPS profiles.
 	DoH bool `json:"doh"`
 	// DefaultDNS lists, in priority order, the [Interface] DNS servers Core

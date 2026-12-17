@@ -735,3 +735,7 @@ On explicit confirmation repeat the guarded start with the original config, inst
 and operation, adding `ssconf_consent_id`. The challenge expires after five minutes.
 Each additional cross-origin redirect requires confirmation. A later resolution
 starts with fresh permissions. Never log or persist operation tokens.
+
+## Local SOCKS credentials at daemon start
+
+On Windows and Linux the daemon advertises integer capability `socks_auth_start_v1: 1`. A client offers `socks_auth_start_v1: true` in a credential-free hello. After verifying the daemon instance, capability and acknowledgement, the client can send one guarded proxy start with a `socks_auth` object containing `username` and `password` on the same connection. A profile with explicit listener credentials cannot also take this object.
