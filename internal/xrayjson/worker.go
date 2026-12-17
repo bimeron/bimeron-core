@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"os/exec"
 	"time"
 )
@@ -22,6 +21,14 @@ type Worker struct {
 	IPC
 	Done   <-chan struct{}
 	cancel context.CancelFunc
+}
+
+// NewChildCommand runs a child mode from the verified worker directory.
+func NewChildCommand(ctx context.Context, executable, directory, mode string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, executable, ChildCommand, mode)
+	cmd.Dir = directory
+	cmd.Env = []string{} // A nil environment would inherit the parent's variables.
+	return cmd
 }
 
 // StartWorker starts an already verified worker binary. configure applies the
@@ -43,9 +50,7 @@ func StartWorker(lifetime, setup context.Context, executable, directory string, 
 			closePeer()
 		}
 	}()
-	cmd := exec.CommandContext(ctx, executable, ChildCommand, "run")
-	cmd.Dir = directory
-	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+cmd.Dir)
+	cmd := NewChildCommand(ctx, executable, directory, "run")
 	release, err := configure(cmd)
 	if err != nil {
 		return nil, errors.New("worker restriction failed")

@@ -63,7 +63,7 @@ func TestPinnedWorkerDNS(t *testing.T) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, network, address)
 	}, func(cmd *exec.Cmd) (func(), error) {
-		cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+cert)
+		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+cert)
 		return nil, nil
 	})
 	if err != nil {
