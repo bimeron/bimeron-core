@@ -434,8 +434,8 @@ func (c *Client) dialTunnel(ctx context.Context, to netip.AddrPort) (transport.S
 // ConfigureDoH initializes the ordinary and monitor pools before publishing this generation.
 func (c *Client) ConfigureDoH(endpoints []dnsconfig.DoHEndpoint, disableIPv6 bool) {
 	c.probeDisableIPv6 = disableIPv6
-	c.DoH = vpn.NewDoHResolver(c.DNSDialer(), endpoints, disableIPv6)
-	c.probeDoH = vpn.NewDoHResolver(probeBootstrap{c}, endpoints, disableIPv6)
+	c.DoH = vpn.NewDoHResolver(c.DNSDialer(), endpoints, disableIPv6, nil)
+	c.probeDoH = vpn.NewDoHResolver(probeBootstrap{c}, endpoints, disableIPv6, nil)
 }
 
 func (c *Client) probeAllows(ip netip.Addr) bool {

@@ -74,12 +74,9 @@ func testDoH(t testing.TB, rcode dnsmessage.RCode, pending http.Handler) (*DoHRe
 		{URL: "https://" + host + "/dns-query", IPs: []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")}},
 		{URL: "https://other.example/dns-query", IPs: []netip.Addr{netip.MustParseAddr("192.0.2.3")}},
 	}
-	resolver := NewDoHResolver(dial, endpoints, false)
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
-	for _, target := range resolver.attempts {
-		target.transport.TLSClientConfig = &tls.Config{RootCAs: roots}
-	}
+	resolver := NewDoHResolver(dial, endpoints, false, roots)
 	t.Cleanup(resolver.Close)
 	return resolver, query, attempts
 }
