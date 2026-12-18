@@ -11,14 +11,13 @@ import (
 	"time"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
-	"github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
 )
 
 // awgTunnel runs amneziawg-go, which also speaks plain WireGuard when no
 // AmneziaWG option is set.
 type awgTunnel struct {
 	dev  *device.Device
-	net  *netstack.Net
+	net  *netTUN
 	peer device.NoisePublicKey
 	once sync.Once
 }
@@ -41,12 +40,12 @@ func startAWG(c tunnelConfig) (tunnel, error) {
 	}
 	// DNS servers are not given to the netstack: Bimeron resolves names
 	// itself and routes queries by AllowedIPs scope.
-	tun, tnet, err := netstack.CreateNetTUN(c.Addresses, nil, c.MTU)
+	tun, err := newNetTUN(c.Addresses, c.MTU)
 	if err != nil {
 		return nil, errEngine
 	}
 	dev := device.NewDevice(tun, c.Bind, device.NewLogger(device.LogLevelSilent, ""))
-	t := &awgTunnel{dev: dev, net: tnet, peer: device.NoisePublicKey(c.PublicKey)}
+	t := &awgTunnel{dev: dev, net: tun, peer: device.NoisePublicKey(c.PublicKey)}
 	if err := dev.IpcSet(c.UAPI); err != nil {
 		_ = t.Close()
 		if c.Bind.openFailed() {
@@ -69,11 +68,11 @@ func startAWG(c tunnelConfig) (tunnel, error) {
 }
 
 func (t *awgTunnel) DialTCP(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-	return t.net.DialContextTCPAddrPort(ctx, to)
+	return t.net.DialTCP(ctx, to)
 }
 
 func (t *awgTunnel) DialUDP(to netip.AddrPort) (net.Conn, error) {
-	return t.net.DialUDPAddrPort(netip.AddrPort{}, to)
+	return t.net.DialUDP(to)
 }
 
 func (t *awgTunnel) LastHandshake() time.Time {
