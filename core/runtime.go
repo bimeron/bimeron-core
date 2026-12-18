@@ -302,7 +302,7 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 	if wg, ok := tcp.(*wireguard.Client); ok {
 		doh = wg.DoH
 	} else {
-		doh = vpn.NewDoHResolver(tcp, c.doh, c.DisableIPv6)
+		doh = vpn.NewDoHResolver(tcp, c.doh, c.DisableIPv6, nil)
 	}
 	check := func() error { _, err := vpn.Check(ctx, tcp, udp, c.DNS); return err }
 	switch {
