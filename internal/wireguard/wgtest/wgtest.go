@@ -390,3 +390,12 @@ func (s *Server) ListenUDP(at netip.AddrPort) (net.PacketConn, error) {
 	}
 	return socket.(net.PacketConn), nil
 }
+
+// ListenTCP opens a TCP listener inside the reference peer's tunnel.
+func (s *Server) ListenTCP(at netip.AddrPort) (net.Listener, error) {
+	socket, err := s.listen("tcp", at)
+	if err != nil {
+		return nil, err
+	}
+	return socket.(net.Listener), nil
+}

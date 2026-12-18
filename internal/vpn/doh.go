@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -50,7 +51,8 @@ func ProbeTLSConfig(host string) *tls.Config {
 	return cfg
 }
 
-func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndpoint, disableIPv6 bool) *DoHResolver {
+// NewDoHResolver uses the platform DoH trust policy unless explicit roots are supplied.
+func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndpoint, disableIPv6 bool, roots *x509.CertPool) *DoHResolver {
 	if len(endpoints) == 0 {
 		return nil
 	}
@@ -66,6 +68,10 @@ func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndp
 				continue
 			}
 			target := net.JoinHostPort(ip.String(), port)
+			tlsConfig := ProbeTLSConfig(u.Hostname())
+			if roots != nil {
+				tlsConfig = &tls.Config{RootCAs: roots}
+			}
 			tr := &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					// net/http may detach its dial context from request cancellation.
@@ -76,7 +82,7 @@ func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndp
 					defer cancel()
 					return dialer.DialStream(dialCtx, target)
 				},
-				TLSClientConfig:        ProbeTLSConfig(u.Hostname()),
+				TLSClientConfig:        tlsConfig,
 				TLSHandshakeTimeout:    dnsconfig.ExchangeTimeout,
 				ForceAttemptHTTP2:      true,
 				DisableCompression:     true,
