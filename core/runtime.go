@@ -58,8 +58,7 @@ type protectedPlatform interface {
 	// RetainProtection makes the pending release keep the protection
 	// installed: a handover to the next session or a failed cleanup.
 	RetainProtection()
-	// ReleaseError reports a failed removal by the last release; the
-	// protection then stays installed until recover.
+	// ReleaseError reports a failure removing protection or detaching a retained session.
 	ReleaseError() error
 }
 
@@ -85,6 +84,9 @@ func sshOptions(c SessionConfig) sshtunnel.Options {
 // ssh_connection_failed code, unless the session opted in to host-key handling
 // (ssh_host_key_* codes) or is profile-only (ssh_known_hosts_missing).
 func sshFault(err error, c SessionConfig) error {
+	if errors.Is(err, sshtunnel.ErrClientUpdateRequired) {
+		return fault(sshtunnel.ErrClientUpdateRequired.Error(), false)
+	}
 	var hostKey *sshtunnel.HostKeyError
 	if (c.SSHHostKeys != nil || c.SSHProfileOnly) && errors.As(err, &hostKey) {
 		return fault(hostKey.Code, false)
@@ -124,7 +126,7 @@ func (b *vpnBackend) RetainProtection() {
 	}
 }
 
-// ReleaseError reports a failed removal of run-scoped protection.
+// ReleaseError returns the platform error from the last release.
 func (b *vpnBackend) ReleaseError() error {
 	if p, ok := b.platform.(protectedPlatform); ok {
 		return p.ReleaseError()
@@ -300,7 +302,7 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 	if wg, ok := tcp.(*wireguard.Client); ok {
 		doh = wg.DoH
 	} else {
-		doh = vpn.NewDoHResolver(tcp, c.doh, c.DisableIPv6)
+		doh = vpn.NewDoHResolver(tcp, c.doh, c.DisableIPv6, nil)
 	}
 	check := func() error { _, err := vpn.Check(ctx, tcp, udp, c.DNS); return err }
 	switch {
@@ -574,6 +576,10 @@ func (proxyBackend) Open(ctx context.Context, c SessionConfig, report func(strin
 	defer cancel()
 	p, err := c.Resolve(resolveCtx)
 	if err != nil {
+		var hop *SSConfRedirectConsent
+		if errors.As(err, &hop) {
+			return nil, &stageError{code: "access_key_resolve_failed", cause: hop}
+		}
 		if accesskey.IsUnavailable(err) {
 			return nil, fault("access_key_unavailable", false)
 		}

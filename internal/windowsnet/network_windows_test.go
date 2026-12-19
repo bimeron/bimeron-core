@@ -247,3 +247,34 @@ func TestInspectRefusesGroupPolicyNrpt(t *testing.T) {
 		t.Fatalf("inspect accepted Group Policy NRPT: %v", r)
 	}
 }
+
+// Exercise Recover with the embedded manager and in-memory PowerShell cmdlets.
+func TestRecoverOwnershipBoundary(t *testing.T) {
+	manager := script
+	defer func() { script = manager }()
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureTimeout)
+	defer cancel()
+	script = mockCmdlets + `
+$PSModuleAutoLoadingPreference = 'None'
+Add-DnsClientNrptRule -Comment 'BimeronCore:old-session'
+function Remove-DnsClientNrptRule {
+    param($Name,[switch]$Force)
+    if ($Name -ne 'our-rule') { throw 'foreign DNS removal' }
+    $global:rules = @($global:rules | Where-Object { $_.Name -ne $Name })
+}
+function Remove-NetRoute { throw 'unexpected route removal' }
+& {
+` + manager + `
+}
+if ($global:rules.Count -ne 1 -or $global:rules[0].Name -ne 'other-rule') { throw 'unexpected remaining DNS rules' }
+`
+	if err := Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	script = mockCmdlets + `
+function Get-DnsClientNrptRule { throw 'fixture enumeration failed' }
+` + manager
+	if err := Recover(ctx); err == nil || !strings.Contains(err.Error(), "fixture enumeration failed") {
+		t.Fatalf("Recover lost the enumeration failure: %v", err)
+	}
+}

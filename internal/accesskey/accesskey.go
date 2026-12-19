@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -895,6 +896,46 @@ func ParseConfig(b []byte) (Profile, error) {
 
 type Resolver struct{ client *http.Client }
 
+// RedirectConsent contains only the HTTPS origins of a pending redirect.
+type RedirectConsent struct{ From, To string }
+
+func (*RedirectConsent) Error() string { return "SSConf redirect requires consent" }
+
+type redirectApprovalsKey struct{}
+type orderedRedirectKey struct{}
+
+// WithRedirectSequence scopes an ordered grant to a single resolution.
+func WithRedirectSequence(ctx context.Context, hops []RedirectConsent, next *int) context.Context {
+	return context.WithValue(ctx, orderedRedirectKey{}, func(hop RedirectConsent) bool {
+		if *next >= len(hops) || hops[*next] != hop {
+			return false
+		}
+		(*next)++
+		return true
+	})
+}
+
+// origin keeps IPv6 zones case-sensitive and normalizes the default HTTPS port.
+func ssconfOrigin(u *url.URL) string {
+	host, zone, scoped := strings.Cut(u.Hostname(), "%")
+	host = strings.Map(func(c rune) rune {
+		if c >= 'A' && c <= 'Z' {
+			return c + ('a' - 'A')
+		}
+		return c
+	}, host)
+	if scoped {
+		host += "%" + zone
+	}
+	port := u.Port()
+	if port != "" && port != "443" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return (&url.URL{Scheme: "https", Host: host}).String()
+}
+
 type unavailableError struct{ status int }
 
 func (e unavailableError) Error() string {
@@ -917,6 +958,18 @@ func NewResolverWithTransport(t http.RoundTripper) *Resolver {
 	return &Resolver{client: &http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil {
 			return fmt.Errorf("redirect rejected")
+		}
+		req.Header.Del("Referer")
+		if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
+			hop := RedirectConsent{ssconfOrigin(via[len(via)-1].URL), ssconfOrigin(req.URL)}
+			approved, _ := req.Context().Value(redirectApprovalsKey{}).(map[RedirectConsent]bool)
+			if check, ok := req.Context().Value(orderedRedirectKey{}).(func(RedirectConsent) bool); ok && hop.From != hop.To {
+				if !check(hop) {
+					return &hop
+				}
+			} else if hop.From != hop.To && !approved[hop] {
+				return &hop
+			}
 		}
 		return nil
 	}}}
@@ -994,6 +1047,20 @@ func ssconfNetworkFailure(err error) bool {
 		(errors.As(err, &op) && !errors.As(err, &address) && (op.Op == "dial" || op.Op == "read" || op.Op == "write"))
 }
 
+// FetchSSConfWithConsent restarts from the original key after each confirmation.
+func (r *Resolver) FetchSSConfWithConsent(ctx context.Context, key string, confirm func(RedirectConsent) bool) ([]byte, Profile, error) {
+	approved := make(map[RedirectConsent]bool)
+	ctx = context.WithValue(ctx, redirectApprovalsKey{}, approved)
+	for {
+		data, profile, err := r.FetchSSConf(ctx, key)
+		var hop *RedirectConsent
+		if !errors.As(err, &hop) || confirm == nil || !confirm(*hop) {
+			return data, profile, err
+		}
+		approved[*hop] = true
+	}
+}
+
 // FetchSSConf returns validated bytes and their parsed profile.
 func (r *Resolver) FetchSSConf(ctx context.Context, key string) ([]byte, Profile, error) {
 	key = strings.TrimSpace(key)
@@ -1012,6 +1079,10 @@ func (r *Resolver) FetchSSConf(ctx context.Context, key string) ([]byte, Profile
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
+		var hop *RedirectConsent
+		if errors.As(err, &hop) {
+			return nil, Profile{}, hop
+		}
 		var dns *net.DNSError
 		if errors.As(err, &dns) {
 			return nil, Profile{}, ErrSSConfDNS

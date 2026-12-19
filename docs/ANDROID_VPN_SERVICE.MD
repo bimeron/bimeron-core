@@ -82,6 +82,19 @@ tests but has not been validated live. See [WIREGUARD.MD](WIREGUARD.MD).
 
 ## Validation
 
+### Current-session checks in the application
+
+The AAR supplies the core. Run this matrix against the application's own service and record its version, core status, active VPN routes and resolver, and observed egress for each transition.
+
+| Transition | Host and core observations | Route, DNS and traffic checks |
+| --- | --- | --- |
+| Start | After permission and a non-null `establish()`, call `Start()` and poll `Status()` for `connected`. | Inspect both default routes and VPN DNS `198.18.0.2`. Send fresh TCP, UDP and DNS probes. Compare the source seen by a controlled destination for proxy and direct rules, and verify a blocked probe never arrives. |
+| Refusal or failure | On denied permission or null `establish()`, skip core startup. A false protect/bind callback prevents that socket from connecting. Record the affected flow and core status separately. | Check for residual VPN routes and DNS after host cleanup. During a protection failure, check the physical interface for an unintended direct connection or DNS fallback. |
+| Network or DNS change | Update the callback's selected physical network and call `SetNetwork(id, dns)` on the same session. A changed ID or DNS list advances its generation. An empty ID makes the outbound network unavailable. | Keep the VPN resolver distinct from the physical DNS list. Repeat probes after loss, Wi-Fi/mobile handover and a DNS-only change. Verify new sockets use the selected interface and DNS follows the profile. |
+| Stop | Keep the callback and session until `Stop()` completes. Retry on timeout, then close the TUN fd. | Observe VPN route and resolver removal, compare with the pre-start baseline and probe the resulting path under the device's always-on/lockdown policy. |
+
+[TestProtectedOutbound](../androidcore/androidcore_test.go) exercises callback refusal at the dialer. Actual binding, route installation and resolver selection require host observations.
+
 Without an application: `go test ./androidcore ./core`, Go-package
 cross-compilation, AAR builds, ABI/Java API checks, and a callback test that
 prohibits dialing when `protect` fails. These do not verify Android VPN operation.

@@ -3,6 +3,7 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -428,6 +429,92 @@ func TestLinuxKillSwitchBelongsToRun(t *testing.T) {
 	}
 }
 
+// checkLinuxLAN uses the two routed peers created by test-linux-killswitch.sh.
+func checkLinuxLAN(t *testing.T, ctx context.Context, guarded bool) {
+	t.Helper()
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(198, 18, 1, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	const client = `import socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.settimeout(2)
+    s.connect(("198.18.1.1", int(sys.argv[1])))
+    s.send(b"request")
+    try:
+        print(s.recv(64).decode())
+    except socket.timeout:
+        print("timeout")`
+	_, port, err := net.SplitHostPort(server.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 64)
+		server.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, addr, err := server.ReadFromUDP(buf)
+		if err == nil && string(buf[:n]) != "request" {
+			err = errors.New("unexpected LAN request")
+		}
+		if err == nil {
+			_, err = server.WriteToUDP([]byte("reply"), addr)
+		}
+		reply <- err
+	}()
+	out, err := exec.CommandContext(ctx, "ip", "netns", "exec", "kspeer1", "python3", "-c", client, port).CombinedOutput()
+	if err != nil {
+		t.Fatalf("LAN client: %v: %s", err, out)
+	}
+	sendErr := <-reply
+	result := strings.TrimSpace(string(out))
+	if guarded {
+		if !errors.Is(sendErr, syscall.EPERM) || result != "timeout" {
+			t.Fatalf("guarded LAN reply: send=%v receive=%q", sendErr, result)
+		}
+	} else if sendErr != nil || result != "reply" {
+		t.Fatalf("baseline LAN reply: send=%v receive=%q", sendErr, result)
+	}
+	const receiver = `import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.bind(("198.18.2.2", 19002))
+    print("ready", flush=True)
+    s.settimeout(3)
+    try:
+        print(s.recv(64).decode())
+    except socket.timeout:
+        print("timeout")`
+	peer := exec.CommandContext(ctx, "ip", "netns", "exec", "kspeer2", "python3", "-c", receiver)
+	pipe, err := peer.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer.Stderr = os.Stderr
+	if err := peer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Wait()
+	lines := bufio.NewScanner(pipe)
+	if !lines.Scan() || lines.Text() != "ready" {
+		t.Fatal("forwarding receiver did not bind")
+	}
+	const sender = `import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.sendto(b"forwarded", ("198.18.2.2", 19002))`
+	if out, err := exec.CommandContext(ctx, "ip", "netns", "exec", "kspeer1", "python3", "-c", sender).CombinedOutput(); err != nil {
+		t.Fatalf("forwarding sender: %v: %s", err, out)
+	}
+	want := "forwarded"
+	if guarded {
+		want = "timeout"
+	}
+	if !lines.Scan() || lines.Text() != want {
+		t.Fatalf("forwarding guarded=%t: got %q, want %q", guarded, lines.Text(), want)
+	}
+	t.Logf("guarded=%t: UDP request received, reply send=%v, client=%s, forwarding receiver=%s", guarded, sendErr, result, want)
+}
+
 // TestLinuxTUNKillSwitchHold verifies in an isolated namespace that the kill
 // switch blocks before the TUN exists and survives failed and closed sessions
 // until the run releases it.
@@ -505,11 +592,22 @@ func TestLinuxTUNKillSwitchHold(t *testing.T) {
 		}
 	}
 
+	lanPeers := os.Getenv("BIMERON_LAN_PEERS") == "1"
+	if lanPeers {
+		checkLinuxLAN(t, ctx, false)
+	}
 	release, err := p.acquire(ctx, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	blocked("before the tunnel exists:")
+	if lanPeers {
+		chain, err := run(ctx, "nft", "", "list", "chain", "inet", linuxnet.FirewallTable, "forward")
+		if err != nil || !strings.Contains(string(chain), "policy drop;") {
+			t.Fatalf("forward chain: %v: %s", err, chain)
+		}
+		checkLinuxLAN(t, ctx, true)
+	}
 	manager.Run = func(ctx context.Context, name, input string, args ...string) ([]byte, error) {
 		if name == "ip" && strings.Join(args, " ") == "-4 rule add pref "+linuxnet.TunnelPriority+" iif lo lookup "+linuxnet.Table+" protocol "+linuxnet.Protocol {
 			return nil, errors.New("injected setup failure")
