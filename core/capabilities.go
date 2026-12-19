@@ -17,26 +17,27 @@ type Capabilities struct {
 	WindowsNetworkObservationContract  int `json:"windows_network_observation_contract,omitempty"`
 	WindowsNetworkRouteDetailsContract int `json:"windows_network_route_details_contract,omitempty"`
 
-	WintunAdapterModes     int               `json:"wintun_adapter_modes,omitempty"`
-	WintunAdapterReset     int               `json:"wintun_adapter_reset,omitempty"`
-	XrayJSONSourceSyntax   int               `json:"xrayJsonSourceSyntax,omitempty"`
-	XrayJSONSubscription   int               `json:"xrayJsonSubscription,omitempty"`
-	MSICoreUpdateContract  int               `json:"msi_core_update_contract,omitempty"`
-	GuardedRestoreContract int               `json:"guarded_restore_contract,omitempty"`
-	GeoIPSplit             bool              `json:"geoip_split"`
-	GeoSiteSplit           bool              `json:"geosite_split"`
-	GeoDataSchema          string            `json:"geodata_schema"`
-	IKEv2                  IKEv2Capabilities `json:"ikev2"`
-	Platform               string            `json:"platform"`
-	VPN                    bool              `json:"vpn"`
-	Proxy                  bool              `json:"proxy"`
-	IPv4                   bool              `json:"ipv4"`
-	IPv6                   bool              `json:"ipv6"`
-	IPSplit                bool              `json:"ip_split"`
-	DomainSplit            bool              `json:"domain_split"`
-	AppSplit               bool              `json:"app_split"`
-	KillSwitch             bool              `json:"kill_switch"`
-	Daemon                 bool              `json:"daemon"`
+	WintunAdapterModes          int               `json:"wintun_adapter_modes,omitempty"`
+	WintunAdapterReset          int               `json:"wintun_adapter_reset,omitempty"`
+	XrayJSONSourceSyntax        int               `json:"xrayJsonSourceSyntax,omitempty"`
+	XrayJSONSubscription        int               `json:"xrayJsonSubscription,omitempty"`
+	MSICoreUpdateContract       int               `json:"msi_core_update_contract,omitempty"`
+	GuardedRestoreContract      int               `json:"guarded_restore_contract,omitempty"`
+	GeoIPSplit                  bool              `json:"geoip_split"`
+	GeoSiteSplit                bool              `json:"geosite_split"`
+	GeoDataSchema               string            `json:"geodata_schema"`
+	IKEv2                       IKEv2Capabilities `json:"ikev2"`
+	Platform                    string            `json:"platform"`
+	VPN                         bool              `json:"vpn"`
+	Proxy                       bool              `json:"proxy"`
+	IPv4                        bool              `json:"ipv4"`
+	IPv6                        bool              `json:"ipv6"`
+	IPSplit                     bool              `json:"ip_split"`
+	DomainSplit                 bool              `json:"domain_split"`
+	AppSplit                    bool              `json:"app_split"`
+	KillSwitch                  bool              `json:"kill_switch"`
+	Daemon                      bool              `json:"daemon"`
+	ConditionalRecoveryContract int               `json:"conditional_recovery_contract,omitempty"`
 	// ExplicitAccess lists protocols accepted as explicit [AccessKey]
 	// parameters; "naive_quic" is Type = naive with Network = quic.
 	ExplicitAccess []string `json:"explicit_access"`

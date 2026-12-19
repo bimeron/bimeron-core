@@ -36,25 +36,26 @@ type Request struct {
 	SOCKSAuth        json.RawMessage `json:"socks_auth,omitempty"`
 	SOCKSAuthStartV1 json.RawMessage `json:"socks_auth_start_v1,omitempty"`
 
-	SSHOperation       string   `json:"ssh_operation,omitempty"`
-	WintunAdapterMode  string   `json:"wintun_adapter_mode,omitempty"`
-	WintunAdapterToken string   `json:"wintun_adapter_token,omitempty"`
-	Operation          string   `json:"operation_id,omitempty"`
-	TargetSHA          string   `json:"target_sha256,omitempty"`
-	ResidualProfile    string   `json:"residual_profile,omitempty"`
-	ResidualGeneration string   `json:"residual_generation,omitempty"`
-	Installation       string   `json:"installation,omitempty"`
-	AcceptRevision     string   `json:"accept_revision,omitempty"`
-	PlanToken          string   `json:"plan_token,omitempty"`
-	Instance           string   `json:"instance,omitempty"`
-	Session            string   `json:"session,omitempty"`
-	ID                 string   `json:"id,omitempty"`
-	Version            int      `json:"version"`
-	Command            string   `json:"command"`
-	Config             string   `json:"config,omitempty"`
-	After              uint64   `json:"after,omitempty"`
-	ChallengeID        string   `json:"challenge_id,omitempty"`
-	Answers            []string `json:"answers,omitempty"`
+	SSHOperation       string            `json:"ssh_operation,omitempty"`
+	WintunAdapterMode  string            `json:"wintun_adapter_mode,omitempty"`
+	WintunAdapterToken string            `json:"wintun_adapter_token,omitempty"`
+	Operation          string            `json:"operation_id,omitempty"`
+	TargetSHA          string            `json:"target_sha256,omitempty"`
+	ResidualProfile    string            `json:"residual_profile,omitempty"`
+	ResidualGeneration string            `json:"residual_generation,omitempty"`
+	Installation       string            `json:"installation,omitempty"`
+	AcceptRevision     string            `json:"accept_revision,omitempty"`
+	PlanToken          string            `json:"plan_token,omitempty"`
+	Instance           string            `json:"instance,omitempty"`
+	Session            string            `json:"session,omitempty"`
+	ID                 string            `json:"id,omitempty"`
+	Version            int               `json:"version"`
+	Command            string            `json:"command"`
+	Config             string            `json:"config,omitempty"`
+	After              uint64            `json:"after,omitempty"`
+	ChallengeID        string            `json:"challenge_id,omitempty"`
+	Answers            []string          `json:"answers,omitempty"`
+	RecoveryIdentity   *RecoveryIdentity `json:"recovery_identity,omitempty"`
 }
 type AuthChallenge struct {
 	ID string `json:"id"`
@@ -73,23 +74,26 @@ type Response struct {
 	SOCKSAuthStartV1          bool                       `json:"socks_auth_start_v1,omitempty"`
 	WindowsNetworkObservation *windowsNetworkObservation `json:"windows_network_observation,omitempty"`
 
-	WintunAdapterMode         string                    `json:"wintun_adapter_mode,omitempty"`
-	WintunAdapterState        string                    `json:"wintun_adapter_state,omitempty"`
-	WintunAdapterToken        string                    `json:"wintun_adapter_token,omitempty"`
-	EndpointPingVersion       int                       `json:"endpoint_ping_version,omitempty"`
-	EndpointPing              *endpointPingResult       `json:"endpoint_ping,omitempty"`
-	DiagnosticReportJobID     string                    `json:"diagnostic_report_job_id,omitempty"`
-	DiagnosticReportAvailable bool                      `json:"diagnostic_report_available,omitempty"`
-	DiagnosticWarning         map[string]any            `json:"diagnostic_warning,omitempty"`
-	Ping                      map[string]any            `json:"ping,omitempty"`
-	Diagnostics               *diagnosticCapabilities   `json:"diagnostics,omitempty"`
-	Diagnostic                map[string]any            `json:"diagnostic,omitempty"`
-	Report                    map[string]any            `json:"report,omitempty"`
-	Restore                   *RestoreProof             `json:"restore,omitempty"`
-	UpdateTransaction         string                    `json:"update_transaction,omitempty"`
-	UpdateCommitSupported     bool                      `json:"update_commit_supported,omitempty"`
-	closeAccepted             bool                      // internal admission result; never serialized
-	MSICoreUpdateCoordinator  *MSICoreUpdateCoordinator `json:"msi_core_update_coordinator,omitempty"`
+	WintunAdapterMode           string                    `json:"wintun_adapter_mode,omitempty"`
+	WintunAdapterState          string                    `json:"wintun_adapter_state,omitempty"`
+	WintunAdapterToken          string                    `json:"wintun_adapter_token,omitempty"`
+	EndpointPingVersion         int                       `json:"endpoint_ping_version,omitempty"`
+	EndpointPing                *endpointPingResult       `json:"endpoint_ping,omitempty"`
+	DiagnosticReportJobID       string                    `json:"diagnostic_report_job_id,omitempty"`
+	DiagnosticReportAvailable   bool                      `json:"diagnostic_report_available,omitempty"`
+	DiagnosticWarning           map[string]any            `json:"diagnostic_warning,omitempty"`
+	Ping                        map[string]any            `json:"ping,omitempty"`
+	Diagnostics                 *diagnosticCapabilities   `json:"diagnostics,omitempty"`
+	Diagnostic                  map[string]any            `json:"diagnostic,omitempty"`
+	Report                      map[string]any            `json:"report,omitempty"`
+	Restore                     *RestoreProof             `json:"restore,omitempty"`
+	UpdateTransaction           string                    `json:"update_transaction,omitempty"`
+	UpdateCommitSupported       bool                      `json:"update_commit_supported,omitempty"`
+	closeAccepted               bool                      // internal admission result; never serialized
+	MSICoreUpdateCoordinator    *MSICoreUpdateCoordinator `json:"msi_core_update_coordinator,omitempty"`
+	RecoveryIdentity            *RecoveryIdentity         `json:"recovery_identity,omitempty"`
+	Disposition                 string                    `json:"disposition,omitempty"`
+	ConditionalRecoveryContract int                       `json:"conditional_recovery_contract,omitempty"`
 
 	SessionBoundStats   bool                   `json:"session_bound_stats,omitempty"`
 	DaemonSessionGuards bool                   `json:"daemon_session_guards,omitempty"`
@@ -181,6 +185,7 @@ type Server struct {
 	WintunAdapterStatus func() (string, string)
 	ResetWintunAdapter  func(context.Context, string) string
 	OnServe             func(context.Context)
+	ConditionalRecovery func(context.Context, string) (string, string)
 	// command protects the prepare_update hold for the next service stop.
 	hold *updateHold
 	// PeerProcess, when set, watches the process at the other end of a
@@ -457,6 +462,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				c.WintunAdapterReset = 1
 			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
+			if s.ConditionalRecovery != nil {
+				c.ConditionalRecoveryContract = 1
+			}
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
 			}
@@ -467,6 +475,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			answer.Capabilities = &c
 			build := s.build()
 			answer.Core = &build
+
 		case "status":
 			if r.Config != "" || r.After != 0 {
 				answer.Error = "invalid_request"
@@ -559,6 +568,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				c.WintunAdapterReset = 1
 			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
+			if s.ConditionalRecovery != nil {
+				c.ConditionalRecoveryContract = 1
+			}
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
 			}
@@ -725,6 +737,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 		}
 	}
 	answer.Status = s.engine.Status()
+	if r.Command == "hello" && answer.Error == "" && s.ConditionalRecovery != nil && answer.Status.KillSwitch == core.KillSwitchResidual && answer.Status.ResidualReason == "" {
+		answer.RecoveryIdentity = s.inspectRecovery(ctx)
+	}
 	if answer.Error == "" && r.SSConfOperation != "" && (r.Command == "status" || r.Command == "start") && s.redirect != nil && s.redirect.owner == r.SSConfOperation && answer.Status.State == core.Failed {
 		if challenge := s.redirect.challenge(s.now()); challenge != nil {
 			answer.Status.SSConfConsent = challenge
@@ -837,6 +852,9 @@ func (s *Server) handleFrame(ctx context.Context, c net.Conn, line []byte, negot
 		return false
 	}
 	var answer Response
+	if r.RecoveryIdentity != nil {
+		return false
+	}
 	if r.Command == "query_restore" || r.Operation != "" || r.TargetSHA != "" {
 		answer = Response{Version: Version, Instance: s.instance, ID: r.ID, Error: "invalid_request"}
 		if r.Command == "query_restore" && s.QueryRestore != nil && !s.foreground && strictRestoreKeys(line, "version", "id", "command", "instance", "operation_id") && r.Version == Version && r.Instance == s.instance && len(r.ID) > 0 && len(r.ID) <= 64 && restoreID(r.Operation) {
