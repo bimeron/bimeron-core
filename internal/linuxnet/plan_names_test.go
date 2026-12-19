@@ -14,7 +14,7 @@ func TestFirewallBlocksNameResolutionBeforeDirectRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := Firewall("Bimeron", p, false, false)
+	script, err := Firewall("Bimeron", p, false, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

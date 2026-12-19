@@ -404,6 +404,9 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
+	if cfg.InboundPolicy != "" {
+		return problem.New("inbound_policy_unavailable", "strict inbound policy is unavailable").In("Interface").At("InboundPolicy")
+	}
 	if cfg.IKEv2 != nil {
 		ike := *cfg.IKEv2
 		cfg.IKEv2 = &ike

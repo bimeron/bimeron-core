@@ -256,7 +256,7 @@ func TestGuardBeforeTunnelIsJournaledAndHeldAcrossSessions(t *testing.T) {
 	if s := (*journals)[0]; s == nil || !s.Guard || s.Name != "Bimeron" || s.Routing || s.DNSMethod != "" {
 		t.Fatal("journal must record the guard before nft runs", s)
 	}
-	want, err := Firewall("Bimeron", p, true, false)
+	want, err := Firewall("Bimeron", p, true, false, false)
 	if err != nil || (*scripts)[0] != want {
 		t.Fatal("guard must use exactly the Firewall exceptions", (*scripts)[0], err)
 	}
@@ -460,7 +460,7 @@ func TestFirewallPreservesFirstMatchAndBlocksExistingFlows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := Firewall("Bimeron", p, true, true)
+	script, err := Firewall("Bimeron", p, true, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestFirewallPreservesFirstMatchAndBlocksExistingFlows(t *testing.T) {
 	if first < 0 || second <= first || !strings.Contains(script, "ip6 daddr ::/0 counter drop") || strings.Contains(script, "ct state established") || strings.Contains(script, "skuid") {
 		t.Fatal(script)
 	}
-	if _, err := Firewall("bad;name", nil, false, false); err == nil {
+	if _, err := Firewall("bad;name", nil, false, false, false); err == nil {
 		t.Fatal("unsafe interface accepted")
 	}
 }
@@ -601,11 +601,11 @@ func TestGuardReplacementFailureAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := Firewall("Bimeron", nil, true, false)
+	a, err := Firewall("Bimeron", nil, true, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := Firewall("Bimeron", p, true, false)
+	b, err := Firewall("Bimeron", p, true, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
