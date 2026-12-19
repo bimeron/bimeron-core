@@ -73,6 +73,6 @@ func startWireGuard(ctx context.Context, c SessionConfig, p Profile, outbound ne
 		}
 		return nil, fault("wireguard_handshake_timeout", true)
 	}
-	client.DoH = vpn.NewDoHResolver(client.DNSDialer(), c.doh, c.DisableIPv6)
+	client.DoH = vpn.NewDoHResolver(client.DNSDialer(), c.doh, c.DisableIPv6, nil)
 	return client, nil
 }

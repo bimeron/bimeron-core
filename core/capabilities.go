@@ -12,6 +12,8 @@ import (
 // Capabilities describes what the current build supports on this platform.
 // A GUI should read these instead of assuming feature parity across targets.
 type Capabilities struct {
+	SSConfRedirectConsent              int `json:"ssconfRedirectConsent,omitempty"`
+	SSHOperation                       int `json:"sshOperation,omitempty"`
 	WindowsNetworkObservationContract  int `json:"windows_network_observation_contract,omitempty"`
 	WindowsNetworkRouteDetailsContract int `json:"windows_network_route_details_contract,omitempty"`
 
@@ -48,6 +50,8 @@ type Capabilities struct {
 	// until an explicit stop, including recovery waits and failed, and that
 	// Status.KillSwitch publishes it.
 	KillSwitchHold bool `json:"kill_switch_hold"`
+	// KillSwitchExceptions lists user-visible exceptions for the packet backend.
+	KillSwitchExceptions []string `json:"kill_switch_exceptions,omitempty"`
 	// KillSwitchUpdateHold reports that the service accepts prepare_update and
 	// keeps kill switch protection across a client-requested service update
 	// (ADR 0041). Read it from the installed service before the update.
@@ -56,7 +60,8 @@ type Capabilities struct {
 	KillSwitchUpdateResume bool `json:"kill_switch_update_resume,omitempty"`
 	// SOCKSAuth reports optional RFC 1929 username/password authentication
 	// on the proxy-mode listener ([Interface] ListenUsername/ListenPassword).
-	SOCKSAuth bool `json:"socks_auth"`
+	SOCKSAuth        bool `json:"socks_auth"`
+	SOCKSAuthStartV1 int  `json:"socks_auth_start_v1,omitempty"`
 	// DoH reports support for explicit VPN DNS-over-HTTPS profiles.
 	DoH bool `json:"doh"`
 	// DefaultDNS lists, in priority order, the [Interface] DNS servers Core
@@ -117,10 +122,12 @@ func PlatformCapabilities() Capabilities {
 	c := Capabilities{DoH: true, GeoIPSplit: true, GeoSiteSplit: true, GeoDataSchema: "v2ray-protobuf", Platform: runtime.GOOS, Proxy: true, IPv4: true, IPv6: true, IPSplit: true, Daemon: true, ExplicitAccess: slices.Clone(config.ExplicitAccess), AccessConversion: true, ReconnectNow: true, WireGuard: WireGuardSupport(), SOCKSAuth: true, DefaultDNS: slices.Clone(DefaultConfig().DNS)}
 	if runtime.GOOS == "windows" {
 		c.KillSwitchUpdateHold = true
+		c.KillSwitchExceptions = []string{"loopback", "configured_direct_cidrs"}
 		c.IKEv2 = IKEv2Capabilities{Supported: true, ForegroundOnly: true, PreconfiguredProfile: true, AdministratorRequired: true, KillSwitch: true, DNSProtection: true}
 	}
 	switch runtime.GOOS {
 	case "windows", "linux":
+		c.SSHOperation = 1
 		c.VPN = true
 		c.DomainSplit = true
 		c.KillSwitch = true

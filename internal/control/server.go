@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	core "bimeron/core"
 	"bimeron/internal/guard"
 	"bimeron/internal/problem"
+	"bimeron/internal/socksauth"
 	"bimeron/internal/sshtunnel"
 	"bimeron/internal/systemvpn"
 	"bimeron/internal/telemetry"
@@ -29,6 +31,12 @@ const Version = 1
 const maxRequest = 16 * 1024
 
 type Request struct {
+	SSConfOperation  string          `json:"ssconf_operation,omitempty"`
+	SSConfConsentID  string          `json:"ssconf_consent_id,omitempty"`
+	SOCKSAuth        json.RawMessage `json:"socks_auth,omitempty"`
+	SOCKSAuthStartV1 json.RawMessage `json:"socks_auth_start_v1,omitempty"`
+
+	SSHOperation       string   `json:"ssh_operation,omitempty"`
 	WintunAdapterMode  string   `json:"wintun_adapter_mode,omitempty"`
 	WintunAdapterToken string   `json:"wintun_adapter_token,omitempty"`
 	Operation          string   `json:"operation_id,omitempty"`
@@ -62,6 +70,7 @@ type MSICoreUpdateCoordinator struct {
 }
 
 type Response struct {
+	SOCKSAuthStartV1          bool                       `json:"socks_auth_start_v1,omitempty"`
 	WindowsNetworkObservation *windowsNetworkObservation `json:"windows_network_observation,omitempty"`
 
 	WintunAdapterMode         string                    `json:"wintun_adapter_mode,omitempty"`
@@ -95,6 +104,7 @@ type Response struct {
 	Instance            string                 `json:"instance"`
 	Version             int                    `json:"version"`
 	Status              core.Status            `json:"status"`
+	StartFailureReason  string                 `json:"start_failure_reason,omitempty"`
 	Error               string                 `json:"error,omitempty"`
 	// Problems explains invalid_configuration; see docs/ERRORS.MD.
 	Problems []*problem.Error `json:"problems,omitempty"`
@@ -131,6 +141,7 @@ type statsSnapshotProvider interface {
 }
 
 type Server struct {
+	redirect                      *redirectAttempt // protected by command
 	observeWindowsNetwork         func(context.Context) windowsNetworkObservation
 	windowsNetworkObservationBusy atomic.Bool
 
@@ -175,17 +186,28 @@ type Server struct {
 	// PeerProcess, when set, watches the process at the other end of a
 	// readiness connection; a hold then lasts only while that process lives.
 	PeerProcess func(net.Conn) ProcessWatch
-	// clock replaces time.Now in tests of the update hold window.
+	// clock replaces time.Now in deadline tests.
 	clock   func() time.Time
 	authMu  sync.Mutex
 	pending *pendingAuth
 }
+
+var errSSHTimeout = errors.New("SSH authentication timed out")
+
 type pendingAuth struct {
+	owner     string
+	ctx       context.Context
+	deadline  time.Time
+	err       error
 	challenge AuthChallenge
-	reply     chan []string
+	done      chan struct{}
+	answers   []string
 }
 
-func (s *Server) prompt(ctx context.Context, challenge sshtunnel.Challenge) ([]string, error) {
+func (s *Server) prompt(ctx context.Context, owner string, challenge sshtunnel.Challenge) ([]string, error) {
+	if owner == "" {
+		return nil, sshtunnel.ErrClientUpdateRequired
+	}
 	if len(challenge.Prompts) == 0 || len(challenge.Prompts) > 8 || len(challenge.Prompts) != len(challenge.Echo) {
 		return nil, fmt.Errorf("invalid SSH challenge")
 	}
@@ -198,30 +220,49 @@ func (s *Server) prompt(ctx context.Context, challenge sshtunnel.Challenge) ([]s
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, fmt.Errorf("SSH challenge unavailable")
 	}
-	p := &pendingAuth{challenge: AuthChallenge{ID: fmt.Sprintf("%x", id), Challenge: challenge}, reply: make(chan []string, 1)}
+	p := &pendingAuth{challenge: AuthChallenge{ID: fmt.Sprintf("%x", id), Challenge: challenge}, owner: owner, ctx: ctx, deadline: s.now().Add(2 * time.Minute), done: make(chan struct{})}
 	s.authMu.Lock()
+	s.expireAuth()
 	if s.pending != nil {
 		s.authMu.Unlock()
 		return nil, fmt.Errorf("SSH challenge already pending")
 	}
 	s.pending = p
+	timer := time.NewTimer(p.deadline.Sub(s.now()))
 	s.authMu.Unlock()
-	defer func() {
-		s.authMu.Lock()
-		if s.pending == p {
-			s.pending = nil
-		}
-		s.authMu.Unlock()
-	}()
-	timer := time.NewTimer(2 * time.Minute)
 	defer timer.Stop()
 	select {
-	case answers := <-p.reply:
-		return answers, nil
+	case <-p.done:
 	case <-ctx.Done():
-		return nil, ctx.Err()
 	case <-timer.C:
-		return nil, fmt.Errorf("SSH authentication timed out")
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.pending == p {
+		err := ctx.Err()
+		if err == nil {
+			err = errSSHTimeout
+		}
+		s.finishAuth(nil, err)
+	}
+	return p.answers, p.err
+}
+
+// Called with authMu held. Closing done publishes the single terminal result.
+func (s *Server) finishAuth(answers []string, err error) {
+	p := s.pending
+	s.pending = nil
+	p.answers, p.err = answers, err
+	close(p.done)
+}
+
+func (s *Server) expireAuth() {
+	if p := s.pending; p != nil {
+		if err := p.ctx.Err(); err != nil {
+			s.finishAuth(nil, err)
+		} else if !s.now().Before(p.deadline) {
+			s.finishAuth(nil, errSSHTimeout)
+		}
 	}
 }
 
@@ -334,7 +375,7 @@ func (s *Server) record(e core.Event) {
 }
 func (s *Server) dispatch(ctx context.Context, r Request) Response {
 	answer := Response{Version: Version, ID: r.ID, Instance: s.instance}
-	if r.Command == "start" || r.Command == "resume_update" || r.Command == "stop" || r.Command == "shutdown" || r.Command == "reconnect_now" || r.Command == "reset_wintun_adapter" {
+	if (r.Command == "status" && r.SSConfOperation != "") || r.Command == "start" || r.Command == "resume_update" || r.Command == "stop" || r.Command == "shutdown" || r.Command == "reconnect_now" || r.Command == "reset_wintun_adapter" {
 		s.command.Lock()
 		defer s.command.Unlock()
 	}
@@ -344,7 +385,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 		answer.Status = s.engine.Status()
 		return answer
 	}
-	if r.Version != Version {
+	if !validRedirectRequest(r) {
+		answer.Error = "invalid_request"
+	} else if r.Version != Version {
 		answer.Error = "unsupported_protocol"
 	} else if !s.foreground && (r.Installation != "" || r.PlanToken != "" || r.AcceptRevision != "") {
 		answer.Error = "invalid_request"
@@ -353,6 +396,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 	} else if r.Command == "resume_update" && (s.foreground || r.Instance == "" || r.ResidualProfile == "" || r.ResidualGeneration == "") {
 		answer.Error = "invalid_request"
 	} else if !s.foreground && !validDaemonGuardRequest(r) {
+		answer.Error = "invalid_request"
+	} else if r.SSHOperation != "" && (!restoreID(r.SSHOperation) || (r.Command != "start" && r.Command != "resume_update" && r.Command != "auth_pending" && r.Command != "auth_reply")) {
 		answer.Error = "invalid_request"
 	} else if r.Command != "auth_reply" && (r.ChallengeID != "" || len(r.Answers) != 0) {
 		answer.Error = "invalid_request"
@@ -395,6 +440,12 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			answer.DaemonSessionGuards = !s.foreground
 			c := core.PlatformCapabilities()
+			if supportsRedirect() && !s.foreground {
+				c.SSConfRedirectConsent = 1
+			}
+			if !s.foreground && (runtime.GOOS == "windows" || runtime.GOOS == "linux") {
+				c.SOCKSAuthStartV1 = 1
+			}
 			if s.observeWindowsNetwork != nil {
 				c.WindowsNetworkObservationContract = 1
 				c.WindowsNetworkRouteDetailsContract = 1
@@ -456,7 +507,10 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			}
 			mode, err := s.WintunAdapterMode(r.WintunAdapterMode)
 			if err != nil {
-				answer.Error = err.Error()
+				answer.Error = "storage_failed"
+				if err.Error() == "invalid_request" {
+					answer.Error = "invalid_request"
+				}
 				break
 			}
 			answer.WintunAdapterMode = mode
@@ -488,6 +542,12 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			}
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			c := core.PlatformCapabilities()
+			if supportsRedirect() && !s.foreground {
+				c.SSConfRedirectConsent = 1
+			}
+			if !s.foreground && (runtime.GOOS == "windows" || runtime.GOOS == "linux") {
+				c.SOCKSAuthStartV1 = 1
+			}
 			if s.observeWindowsNetwork != nil {
 				c.WindowsNetworkObservationContract = 1
 				c.WindowsNetworkRouteDetailsContract = 1
@@ -533,7 +593,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				break
 			}
 			s.authMu.Lock()
-			if s.pending != nil {
+			s.expireAuth()
+			if s.pending != nil && s.pending.owner == r.SSHOperation {
 				copy := s.pending.challenge
 				answer.Auth = &copy
 			}
@@ -544,8 +605,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				break
 			}
 			s.authMu.Lock()
+			s.expireAuth()
 			p := s.pending
-			if p == nil || p.challenge.ID != r.ChallengeID || len(r.Answers) != len(p.challenge.Prompts) {
+			if p == nil || p.owner != r.SSHOperation || p.challenge.ID != r.ChallengeID || len(r.Answers) != len(p.challenge.Prompts) {
 				answer.Error = "invalid_auth_challenge"
 			} else {
 				for _, value := range r.Answers {
@@ -555,8 +617,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 					}
 				}
 				if answer.Error == "" {
-					s.pending = nil
-					p.reply <- append([]string(nil), r.Answers...)
+					s.finishAuth(append([]string(nil), r.Answers...), nil)
 				}
 			}
 			s.authMu.Unlock()
@@ -569,16 +630,36 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				answer.Error = "daemon_shutting_down"
 				break
 			}
+			previous := s.redirect
+			if r.SSConfConsentID != "" && (previous == nil || previous.owner != r.SSConfOperation) {
+				answer.Error = "invalid_ssconf_consent"
+				break
+			}
+			s.redirect = nil
 			cfg, err := s.load(r.Config)
 			if err != nil {
 				answer.Error = "invalid_configuration"
-				answer.Problems = problem.List(err)
+				answer.Problems = []*problem.Error{configurationProblem(err)}
 			} else {
+				if r.SOCKSAuth != nil {
+					var pair struct {
+						Username string `json:"username"`
+						Password string `json:"password"`
+					}
+					if cfg.Mode != "proxy" || cfg.ListenUsername != "" || cfg.ListenPassword != "" || !strictRestoreKeys(r.SOCKSAuth, "username", "password") || !strictForegroundJSON(r.SOCKSAuth) || json.Unmarshal(r.SOCKSAuth, &pair) != nil || pair.Username == "" || pair.Password == "" || socksauth.Validate(pair.Username, pair.Password) != nil {
+						answer.Error = "invalid_request"
+						break
+					}
+					cfg.ListenUsername, cfg.ListenPassword = pair.Username, pair.Password
+				}
 				if cfg.IKEv2 != nil {
 					answer.Error = "ikev2_requires_foreground_user_session"
 					break
 				}
-				cfg.SSHPrompt = s.prompt
+				owner := r.SSHOperation
+				cfg.SSHPrompt = func(ctx context.Context, challenge sshtunnel.Challenge) ([]string, error) {
+					return s.prompt(ctx, owner, challenge)
+				}
 				// The daemon's home and SSH agent are not reliably the GUI user's.
 				cfg.SSHDefaultKeys, cfg.SSHNoAgent = false, true
 				if r.Command == "resume_update" {
@@ -588,11 +669,21 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 					}
 					err = s.engine.(updateResumeEngine).ResumeUpdate(ctx, cfg, r.ResidualProfile, r.ResidualGeneration)
 				} else {
+					attempt, ok := s.prepareRedirect(r, &cfg, previous)
+					if !ok {
+						answer.Error = "invalid_ssconf_consent"
+						break
+					}
 					err = s.engine.Start(ctx, cfg)
+					if err == nil {
+						s.redirect = attempt
+					}
 				}
 				if err != nil {
 					answer.Error = "session_start_failed"
-					if errors.Is(err, core.ErrUpdateResumeConflict) {
+					if errors.Is(err, sshtunnel.ErrClientUpdateRequired) {
+						answer.Error = sshtunnel.ErrClientUpdateRequired.Error()
+					} else if errors.Is(err, core.ErrUpdateResumeConflict) {
 						answer.Error = "update_resume_conflict"
 					} else if errors.Is(err, core.ErrSessionRunning) {
 						answer.Error = "session_already_running"
@@ -600,6 +691,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 						answer.Error = "kill_switch_held"
 					} else if errors.Is(err, core.ErrEngineExiting) {
 						answer.Error = "daemon_shutting_down"
+					} else {
+						answer.StartFailureReason = core.ProtectionStartFailureReason(err.Error())
 					}
 				}
 			}
@@ -608,6 +701,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				answer.Error = "invalid_request"
 				break
 			}
+			s.redirect = nil
 			// A user's stop wins over an update hold that has not applied yet.
 			s.cancelUpdateHold()
 			if err := s.engine.Stop(ctx); err != nil {
@@ -631,6 +725,12 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 		}
 	}
 	answer.Status = s.engine.Status()
+	if answer.Error == "" && r.SSConfOperation != "" && (r.Command == "status" || r.Command == "start") && s.redirect != nil && s.redirect.owner == r.SSConfOperation && answer.Status.State == core.Failed {
+		if challenge := s.redirect.challenge(s.now()); challenge != nil {
+			answer.Status.SSConfConsent = challenge
+			answer.Status.LastError = "ssconf_redirect_consent_required"
+		}
+	}
 	return answer
 }
 
@@ -667,39 +767,74 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	reader := bufio.NewReader(io.LimitReader(c, maxRequest+1))
-	line, err := reader.ReadBytes('\n')
-	if err != nil || len(line) > maxRequest {
-		return
+	reader := bufio.NewReaderSize(c, maxRequest+1)
+	negotiated := false
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err != nil || len(line) > maxRequest {
+			return
+		}
+		if !s.handleFrame(ctx, c, line, negotiated) {
+			return
+		}
+		negotiated = true
+		if c.SetReadDeadline(time.Now().Add(10*time.Second)) != nil {
+			return
+		}
 	}
-	if !strictForegroundJSON(line) || (!s.foreground && !validDaemonGuardJSON(line)) {
-		return
-	}
+}
+
+func (s *Server) handleFrame(ctx context.Context, c net.Conn, line []byte, negotiated bool) bool {
 	var header struct {
-		Command string `json:"command"`
+		Command  string          `json:"command"`
+		Auth     json.RawMessage `json:"socks_auth"`
+		Offer    json.RawMessage `json:"socks_auth_start_v1"`
+		Instance string          `json:"instance"`
+		ID       string          `json:"id"`
 	}
-	if json.Unmarshal(line, &header) == nil && header.Command == "endpoint_ping" {
+	err := json.Unmarshal(line, &header)
+	extended := negotiated || header.Auth != nil || header.Offer != nil
+	valid := err == nil && strictForegroundJSON(line) && (s.foreground || validDaemonGuardJSON(line))
+	if extended {
+		if negotiated {
+			valid = valid && header.Command == "start" && header.Instance != "" && header.Auth != nil && header.Offer == nil
+		} else {
+			valid = valid && header.Command == "hello" && string(header.Offer) == "true" && header.Auth == nil
+		}
+		if s.foreground || !valid {
+			if len(header.ID) > 64 {
+				header.ID = ""
+			}
+			s.writeResponse(c, Response{Version: Version, Instance: s.instance, ID: header.ID, Error: "invalid_request"})
+			return false
+		}
+	}
+	if !valid {
+		return false
+	}
+
+	if header.Command == "endpoint_ping" {
 		s.writeResponse(c, s.endpointPing(ctx, line))
-		return
+		return false
 	}
 	if header.Command == "observe_windows_network" {
 		s.writeResponse(c, s.windowsNetworkObservation(ctx, line))
-		return
+		return false
 	}
-	if s.diagnostics != nil && !s.foreground && json.Unmarshal(line, &header) == nil && strings.HasPrefix(header.Command, "diagnostic_") {
+	if s.diagnostics != nil && !s.foreground && strings.HasPrefix(header.Command, "diagnostic_") {
 		answer := s.diagnostics.request(s, c, line)
 		s.writeResponse(c, answer)
-		return
+		return false
 	}
 	var r Request
 	decoder := json.NewDecoder(bytesReader(line))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&r) != nil {
-		return
+		return false
 	}
 	var extra any
 	if decoder.Decode(&extra) != io.EOF {
-		return
+		return false
 	}
 	var answer Response
 	if r.Command == "query_restore" || r.Operation != "" || r.TargetSHA != "" {
@@ -737,13 +872,15 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 			}
 		}
 	}
-	s.writeResponse(c, answer)
+	answer.SOCKSAuthStartV1 = header.Offer != nil && answer.Error == "" && answer.Capabilities != nil && answer.Capabilities.SOCKSAuthStartV1 == 1
+	written := s.writeResponse(c, answer)
 	if ((r.Command == "shutdown" && answer.Error == "") || closeAccepted) && s.shutdown != nil {
 		s.shutdown()
 	}
+	return written && answer.SOCKSAuthStartV1
 }
 
-func (s *Server) writeResponse(c net.Conn, answer Response) {
+func (s *Server) writeResponse(c net.Conn, answer Response) bool {
 	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	answer.Owner = s.owner
 	answer.Installation = s.installation
@@ -753,7 +890,8 @@ func (s *Server) writeResponse(c net.Conn, answer Response) {
 		answer = Response{Installation: s.installation, ID: answer.ID, Version: Version, Instance: s.instance, Owner: s.owner, Endpoint: s.endpoint, Error: "response_too_large"}
 		encoded, _ = json.Marshal(answer)
 	}
-	_, _ = c.Write(append(encoded, '\n'))
+	n, err := c.Write(append(encoded, '\n'))
+	return err == nil && n == len(encoded)+1 && answer.Error == ""
 }
 
 type updateResumeEngine interface {
@@ -768,3 +906,22 @@ func (s *Server) supportsUpdateResume() bool {
 
 // ServiceInstance identifies the current control service lifetime.
 func (s *Server) ServiceInstance() string { return s.instance }
+
+// configurationProblem keeps catalog text and numeric locations in control responses.
+// Free-form parser messages and field names can contain profile input.
+func configurationProblem(err error) *problem.Error {
+	fallback := problem.Text(problem.Unclassified, "en", nil)
+	p, ok := problem.As(err)
+	if !ok || p.Code == problem.Unclassified || !problem.Known(p.Code) {
+		return problem.New(problem.Unclassified, fallback)
+	}
+	message := problem.Text(p.Code, "en", nil)
+	if len(problem.Placeholders(message)) != 0 {
+		message = fallback
+	}
+	result := problem.New(p.Code, message).AtLine(max(0, p.Line)).AtRule(max(0, p.Rule))
+	if p.Document == "wireguard" {
+		result.InDocument("wireguard")
+	}
+	return result
+}

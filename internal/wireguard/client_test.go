@@ -155,8 +155,11 @@ func TestAWGMismatchFailsHandshake(t *testing.T) {
 }
 
 func TestAllowedIPsScope(t *testing.T) {
-	client := wgtest.NewKeyPair(t)
-	s := wgtest.StartAWG(t, client, nil)
+	newClient := func(allowedIPs, mode string) *Client {
+		client := wgtest.NewKeyPair(t)
+		s := wgtest.StartAWG(t, client, nil)
+		return startClient(t, s.ClientText(client, allowedIPs), mode)
+	}
 	// A direct echo service outside the tunnel on loopback.
 	outside, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -172,27 +175,26 @@ func TestAllowedIPsScope(t *testing.T) {
 			go func() { defer conn.Close(); _, _ = io.Copy(conn, conn) }()
 		}
 	}()
-	text := s.ClientText(client, "10.77.0.0/24")
-	direct := startClient(t, text, ModeDirect)
+	direct := newClient("10.77.0.0/24", ModeDirect)
 	echoTCP(t, direct, "10.77.0.1:7", 1024)
 	echoTCP(t, direct, outside.Addr().String(), 1024)
 	if direct.scope(netip.MustParseAddr("2001:db8::1")) != viaDirect {
 		t.Fatal("partial IPv4 coverage must not block IPv6")
 	}
 
-	block := startClient(t, text, ModeBlock)
+	block := newClient("10.77.0.0/24", ModeBlock)
 	ctx := context.Background()
 	if _, err := block.DialStream(ctx, outside.Addr().String()); !errors.Is(err, ErrBlocked) {
 		t.Fatalf("block mode dialed outside AllowedIPs: %v", err)
 	}
 	echoTCP(t, block, "10.77.0.1:7", 1024)
 
-	ignore := startClient(t, s.ClientText(client, "10.77.0.0/30"), ModeIgnore)
+	ignore := newClient("10.77.0.0/30", ModeIgnore)
 	if ignore.scope(netip.MustParseAddr("192.0.2.1")) != viaTunnel {
 		t.Fatal("ignore mode must tunnel everything")
 	}
 
-	guard := startClient(t, s.ClientText(client, "0.0.0.0/0"), ModeDirect)
+	guard := newClient("0.0.0.0/0", ModeDirect)
 	if guard.scope(netip.MustParseAddr("2001:db8::1")) != blocked || guard.scope(netip.MustParseAddr("fd77::1")) != blocked {
 		t.Fatal("IPv4-only coverage must block IPv6 outside AllowedIPs")
 	}

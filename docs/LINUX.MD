@@ -105,7 +105,10 @@ traffic are allowed. Root processes do not receive a blanket exemption.
 Other firewall tables are not cleared; their restrictions may additionally block
 connections allowed by Bimeron.
 
-Protection covers local outgoing traffic. Forwarded container/router traffic is
+Protection covers local outgoing traffic. Core installs no general INPUT chain.
+A UDP request from the LAN can reach a service bound to the LAN address if the
+host firewall permits it. The service's reply must also pass the OUTPUT rules.
+Forwarded container/router traffic is
 not tunneled; with the kill switch it is blocked in FORWARD, and without it,
 normal routing applies. This is not a VPN gateway for other machines.
 

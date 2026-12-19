@@ -2,10 +2,13 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -71,6 +74,89 @@ func TestWireGuardProxyBackend(t *testing.T) {
 	if outside, err := socks.DialStream(t.Context(), "127.0.0.1:9"); err == nil {
 		outside.Close()
 		t.Fatal("destination outside AllowedIPs was reachable in block mode")
+	}
+}
+
+func TestWireGuardProxyWrongKeyRestart(t *testing.T) {
+	for _, transport := range []string{"wg", "awg-2.0"} {
+		t.Run(transport, func(t *testing.T) {
+			t.Parallel()
+			client := wgtest.NewKeyPair(t)
+			params := wgtest.Profiles[transport]
+			var peer *wgtest.Server
+			if transport == "wg" {
+				peer = wgtest.StartUpstream(t, client)
+			} else {
+				peer = wgtest.StartAWG(t, client, params.Server)
+			}
+			socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := socket.LocalAddr().(*net.UDPAddr)
+			if err := socket.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if addr.Port < 1024 {
+				t.Fatalf("allocated privileged port %d", addr.Port)
+			}
+			text := peer.ClientText(client, "10.77.0.0/24", params.Client...)
+			text = strings.Replace(text, "[Interface]", fmt.Sprintf("[Interface]\nListenPort = %d", addr.Port), 1)
+			bad := strings.Replace(text, "PublicKey = "+wgtest.B64(peer.Key.Public), "PublicKey = "+wgtest.B64(wgtest.NewKeyPair(t).Public), 1)
+			profile := wireGuardProfile(t, bad)
+			cfg := DefaultConfig()
+			cfg.Mode, cfg.AllowedIPsMode = "proxy", "block"
+			cfg.DNS = []string{"10.77.0.1"}
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Listen = listener.Addr().String()
+			if err := listener.Close(); err != nil {
+				t.Fatal(err)
+			}
+			cfg.Resolve = func(context.Context) (Profile, error) { return profile, nil }
+			engine := New(Options{RetryMin: time.Millisecond, RetryMax: time.Millisecond})
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			defer func() { _ = engine.Stop(testDeadline(t)) }()
+			if err := engine.Start(ctx, cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.Wait(ctx); err == nil || err.Error() != "wireguard_handshake_timeout" {
+				t.Fatalf("wait: %v", err)
+			}
+			status := engine.Status()
+			if status.State != Failed || status.LastError != "wireguard_handshake_timeout" || engine.EventDrops() != 0 {
+				t.Fatalf("wrong-key status %+v, event drops %d", status, engine.EventDrops())
+			}
+			for len(engine.Events()) > 0 {
+				if event := <-engine.Events(); event.State == Connected {
+					t.Fatal("wrong key reached Connected")
+				}
+			}
+			profile = wireGuardProfile(t, text)
+			if err := engine.Start(ctx, cfg); err != nil {
+				t.Fatal(err)
+			}
+			awaitState(t, engine, Connected)
+			endpoint, err := peer.PeerEndpoint()
+			if err != nil || endpoint != addr.String() {
+				t.Fatalf("peer saw %q, want %s (err %v)", endpoint, addr, err)
+			}
+			if err := engine.Stop(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if engine.Status().State != Disconnected {
+				t.Fatal(engine.Status())
+			}
+			socket, err = net.ListenPacket("udp4", addr.String())
+			if err != nil {
+				t.Fatalf("port after Stop: %v", err)
+			}
+			defer socket.Close()
+			t.Logf("wrong key: %s after %d attempts; correct key: connected from %s; stopped and rebound port", status.LastError, status.Attempt, endpoint)
+		})
 	}
 }
 
@@ -181,6 +267,195 @@ func TestWireGuardOnlySavedRules(t *testing.T) {
 			if err != nil || string(saved) != text {
 				t.Fatal("profile changed")
 			}
+		})
+	}
+}
+
+func TestColdVPNWrongWireGuardPeerKey(t *testing.T) {
+	for _, protocol := range []string{"wg", "awg-2.0"} {
+		t.Run(protocol, func(t *testing.T) {
+			t.Parallel()
+			client := wgtest.NewKeyPair(t)
+			var server *wgtest.Server
+			var options []string
+			if protocol == "wg" {
+				server = wgtest.StartUpstream(t, client)
+			} else {
+				awg := wgtest.Profiles[protocol]
+				server = wgtest.StartAWG(t, client, awg.Server)
+				options = awg.Client
+			}
+			good := server.ClientText(client, "0.0.0.0/0", options...)
+			bad := strings.Replace(good, "PublicKey = "+wgtest.B64(server.Key.Public),
+				"PublicKey = "+wgtest.B64(wgtest.NewKeyPair(t).Public), 1)
+			cfg := DefaultConfig()
+			checkPeer := func() {
+				t.Helper()
+				c, err := startWireGuard(t.Context(), cfg, wireGuardProfile(t, good), net.Dialer{}, func(string, string) {})
+				if err != nil {
+					t.Fatalf("known-good peer handshake: %v", err)
+				}
+				if err := c.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkPeer()
+			profile := wireGuardProfile(t, bad)
+			cfg.Resolve = func(context.Context) (Profile, error) { return profile, nil }
+			platform := &inspectOnlyPlatform{}
+			engine := New(Options{})
+			engine.factory = func(SessionConfig) backend { return &vpnBackend{platform: platform} }
+			defer engine.Stop(context.Background())
+			if err := engine.Start(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			timer := time.NewTimer(2 * time.Minute)
+			defer timer.Stop()
+			handshakes := 0
+			for {
+				select {
+				case event := <-engine.Events():
+					if event.Code == "wireguard_handshake" {
+						handshakes++
+					}
+					if event.State == Connected || (event.LastError != "" && event.LastError != "wireguard_handshake_timeout") {
+						t.Fatalf("unexpected event: %+v", event)
+					}
+					if event.State == Failed {
+						if event.LastError != "wireguard_handshake_timeout" || handshakes != 4 || platform.opens.Load() != 0 {
+							t.Fatalf("failed with %q after %d handshakes and %d platform opens", event.LastError, handshakes, platform.opens.Load())
+						}
+						checkPeer()
+						return
+					}
+				case <-timer.C:
+					t.Fatalf("waiting for failure: %+v", engine.Status())
+				}
+			}
+		})
+	}
+}
+
+func TestWireGuardVPNAllowedUDP(t *testing.T) {
+	testWireGuardPacketUDP(t, false)
+}
+
+func TestWireGuardDirectUDP(t *testing.T) {
+	if os.Getenv("BIMERON_DIRECT_ECHO_IP") == "" {
+		t.Skip("requires isolated direct echo fixture")
+	}
+	testWireGuardPacketUDP(t, true)
+}
+
+func testWireGuardPacketUDP(t *testing.T, direct bool) {
+	t.Helper()
+	for _, protocol := range []string{"wg", "awg-2.0"} {
+		t.Run(protocol, func(t *testing.T) {
+			client := wgtest.NewKeyPair(t)
+			var peer *wgtest.Server
+			var options []string
+			if protocol == "wg" {
+				peer = wgtest.StartUpstream(t, client)
+			} else {
+				p := wgtest.Profiles[protocol]
+				peer = wgtest.StartAWG(t, client, p.Server)
+				options = p.Client
+			}
+			dst := netip.AddrPortFrom(wgtest.ServerV4, 9000)
+			var receiver net.PacketConn
+			var err error
+			if direct {
+				if os.Getenv("BIMERON_DIRECT_ECHO_IP") != "192.0.2.1" {
+					t.Fatal("expected isolated fixture address 192.0.2.1")
+				}
+				receiver, err = net.ListenPacket("udp4", "192.0.2.1:0")
+				if err == nil {
+					dst = receiver.LocalAddr().(*net.UDPAddr).AddrPort()
+				}
+			} else {
+				receiver, err = peer.ListenUDP(dst)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer receiver.Close()
+			profile := wireGuardProfile(t, peer.ClientText(client, "10.77.0.0/24", options...))
+			cfg := DefaultConfig()
+			if direct {
+				wgtest.StartDNS(t, peer, "api.ipify.org.", wgtest.ServerV4)
+				cfg.DNS = []string{wgtest.ServerV4.String()}
+			}
+			cfg.AllowedIPsMode = "direct"
+			cfg.Resolve = func(context.Context) (Profile, error) { return profile, nil }
+			engine, port, err := NewPacketEngine(Options{}, PacketOptions{MTU: cfg.MTU, Outbound: func(context.Context) (PacketNetwork, error) {
+				return PacketNetwork{Identity: "loopback"}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer port.Close()
+			if err := engine.Start(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			defer engine.Stop(t.Context())
+			awaitState(t, engine, Connected)
+
+			payload := "allowed-vpn-" + protocol
+			if direct {
+				payload = "direct-" + protocol + "-" + rand.Text()
+			}
+			packet := make([]byte, 28+len(payload))
+			packet[0], packet[8], packet[9] = 0x45, 64, 17
+			binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)))
+			copy(packet[12:16], wgtest.ClientV4.AsSlice())
+			copy(packet[16:20], dst.Addr().AsSlice())
+			binary.BigEndian.PutUint16(packet[10:], packetChecksum(packet[:20]))
+			binary.BigEndian.PutUint16(packet[20:], 40000)
+			binary.BigEndian.PutUint16(packet[22:], dst.Port())
+			binary.BigEndian.PutUint16(packet[24:], uint16(len(packet)-20))
+			copy(packet[28:], payload)
+			if err := port.WritePacket(packet); err != nil {
+				t.Fatal(err)
+			}
+			if err := receiver.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			var got [1500]byte
+			n, from, err := receiver.ReadFrom(got[:])
+			if err != nil || string(got[:n]) != payload {
+				t.Fatalf("peer %s received %q: %v", dst, got[:n], err)
+			}
+			t.Logf("%s received %q from %s", dst, got[:n], from)
+			if !direct {
+				return
+			}
+			sender := from.(*net.UDPAddr).AddrPort()
+			if sender.Addr() != dst.Addr() || sender.Port() == 0 {
+				t.Fatalf("unexpected direct sender %s", sender)
+			}
+			if _, err := receiver.WriteTo(got[:n], from); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			reply, err := port.ReadPacket(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(reply) < 28 || reply[0]>>4 != 4 || reply[9] != 17 || int(binary.BigEndian.Uint16(reply[2:])) != len(reply) {
+				t.Fatalf("invalid IPv4 UDP reply: %x", reply)
+			}
+			ihl := int(reply[0]&15) * 4
+			if ihl < 20 || len(reply) < ihl+8 {
+				t.Fatalf("invalid IPv4 header length %d", ihl)
+			}
+			udp := reply[ihl:]
+			src := netip.AddrPortFrom(netip.AddrFrom4([4]byte(reply[12:16])), binary.BigEndian.Uint16(udp))
+			target := netip.AddrPortFrom(netip.AddrFrom4([4]byte(reply[16:20])), binary.BigEndian.Uint16(udp[2:]))
+			if src != dst || target != netip.AddrPortFrom(wgtest.ClientV4, 40000) || int(binary.BigEndian.Uint16(udp[4:])) != len(udp) || string(udp[8:]) != payload {
+				t.Fatalf("unexpected reply %s -> %s: %x", src, target, udp)
+			}
+			t.Logf("PacketPort received %q from %s to %s", udp[8:], src, target)
 		})
 	}
 }

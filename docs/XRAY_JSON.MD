@@ -66,6 +66,8 @@ case, concatenate each part's text repeated the specified number of times.
 
 ## Connection and recovery
 
+On Windows and Linux, Core launches the restricted worker for import, preview and runtime with an explicit empty environment. On Windows, Go supplies `SYSTEMROOT`. The worker uses its verified working directory for local assets.
+
 Store each selected private record unchanged as UTF-8 JSON in a Core-readable file. Use the existing local-control v1 `start` request with the absolute path in `config`, or `bimeron start <absolute-record-path>`. The profile path is the only argument carrying profile identity. For direct RPC clients, use the existing daemon mutation guards and authenticated endpoint from [CONTROL.MD](CONTROL.MD). CLI status output is human-readable. Use local-control v1 for machine-readable status.
 
 Start acceptance is asynchronous. Observe the established `status.State` and `status.LastError` fields. Reconnect and stop use the existing `reconnect_now` and `stop` flows. Stop waits for network cleanup. Worker loss should retain protection and retry with the active session's immutable starting record. An update of the Desktop source does not replace that record. The elevated `bimeron recover` command remains separate from RPC and is for stale Core ownership. Linux also accepts `--keep-current-dns`.

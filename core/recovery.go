@@ -157,11 +157,12 @@ func cycleDelay(base, ceiling time.Duration, n int) time.Duration {
 }
 
 // scheduleLocked publishes the next recovery step for err and returns its
-// delay. pause reports an inter-cycle wait. ok is false when the bounded
+// deadline. pause reports an inter-cycle wait. ok is false when the bounded
 // budget is exhausted or the session is stopping.
-func (e *Engine) scheduleLocked(err error) (delay time.Duration, pause, ok bool) {
+func (e *Engine) scheduleLocked(err error) (deadline time.Time, pause, ok bool) {
+	var delay time.Duration
 	if e.status.State == Stopping {
-		return 0, false, false
+		return time.Time{}, false, false
 	}
 	r := &e.recovery
 	if r.cycling() {
@@ -186,7 +187,7 @@ func (e *Engine) scheduleLocked(err error) (delay time.Duration, pause, ok bool)
 		e.status.ReconnectCycle = r.cycle
 	} else {
 		if r.attempt >= initialRetryLimit {
-			return 0, false, false
+			return time.Time{}, false, false
 		}
 		r.attempt++
 		if r.attempt == 1 {
@@ -201,13 +202,13 @@ func (e *Engine) scheduleLocked(err error) (delay time.Duration, pause, ok bool)
 	// Whole seconds, rounded up. Delays of a second or more (all production
 	// delays) are extended to match, so the attempt starts at NextAttemptAt and
 	// never before it; shorter test delays are not stretched.
-	now := time.Now()
-	next := now.Add(delay).UTC()
+	deadline = time.Now().Add(delay)
+	next := deadline.UTC()
 	if rounded := next.Truncate(time.Second); rounded.Before(next) {
 		next = rounded.Add(time.Second)
 	}
 	if delay >= time.Second {
-		delay = next.Sub(now)
+		deadline = next
 	}
 	e.status.NextAttemptAt = next
 	e.transitionLocked(Reconnecting, err)
@@ -217,7 +218,7 @@ func (e *Engine) scheduleLocked(err error) (delay time.Duration, pause, ok bool)
 	} else {
 		e.emitLocked("reconnect_attempt", "Reconnect attempt scheduled")
 	}
-	return delay, pause, true
+	return deadline, pause, true
 }
 
 // awaitAttempt schedules the next recovery attempt after err and waits for it.
@@ -231,7 +232,7 @@ func (e *Engine) awaitAttempt(ctx context.Context, err error) error {
 	// Discard requests for an earlier wait before this one is published, so a
 	// reconnect_now accepted for it is never lost.
 	drain(e.wake)
-	delay, pause, ok := e.scheduleLocked(err)
+	deadline, pause, ok := e.scheduleLocked(err)
 	wake := e.wake
 	watchNetwork := !e.recovery.networkWoke
 	e.mu.Unlock()
@@ -241,7 +242,7 @@ func (e *Engine) awaitAttempt(ctx context.Context, err error) error {
 		}
 		return err
 	}
-	networkWake, err := e.sleep(ctx, delay, wake, network, watchNetwork)
+	networkWake, err := e.sleep(ctx, deadline, wake, network, watchNetwork)
 	if err != nil {
 		return err
 	}
@@ -264,10 +265,10 @@ func (e *Engine) awaitAttempt(ctx context.Context, err error) error {
 	return nil
 }
 
-// sleep waits for delay. A reconnect request, a changed set of local network
+// sleep waits until deadline. A reconnect request, a changed set of local network
 // interfaces or a detected resume from sleep ends the wait early.
-func (e *Engine) sleep(ctx context.Context, delay time.Duration, wake <-chan struct{}, network string, watchNetwork bool) (networkWake bool, err error) {
-	timer := time.NewTimer(delay)
+func (e *Engine) sleep(ctx context.Context, deadline time.Time, wake <-chan struct{}, network string, watchNetwork bool) (networkWake bool, err error) {
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	poll := time.NewTicker(e.pollEvery)
 	defer poll.Stop()
@@ -277,6 +278,11 @@ func (e *Engine) sleep(ctx context.Context, delay time.Duration, wake <-chan str
 		case <-ctx.Done():
 			return false, ctx.Err()
 		case <-timer.C:
+			// The timer and the published UTC deadline can use different clocks.
+			if remaining := time.Until(deadline); remaining > 0 {
+				timer.Reset(remaining)
+				continue
+			}
 			return false, nil
 		case <-wake:
 			e.report("reconnect_requested", "Reconnect requested; retrying now")
