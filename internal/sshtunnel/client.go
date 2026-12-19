@@ -305,6 +305,9 @@ func NewWithOptions(ctx context.Context, p accesskey.Profile, dialer net.Dialer,
 	var methods []ssh.AuthMethod
 	if identity != "" {
 		s, err := signer(identity, ctx, prompt)
+		if a.clientUpdate.Load() {
+			return nil, ErrClientUpdateRequired
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -398,6 +401,9 @@ func NewWithOptions(ctx context.Context, p accesskey.Profile, dialer net.Dialer,
 			captiveportal.Failed(evidenceCtx, conn.RemoteAddr().String(), string(handshake.prefix[:]) == "HTTP/")
 		}
 		conn.Close()
+		if a.clientUpdate.Load() {
+			return nil, ErrClientUpdateRequired
+		}
 		if policy != nil {
 			if e := policy.result(); e != nil {
 				return nil, e

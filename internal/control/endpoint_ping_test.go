@@ -47,4 +47,13 @@ func TestEndpointPingBindingAndTiming(t *testing.T) {
 	if response.Error != "stale_binding" || response.EndpointPing != nil {
 		t.Fatalf("generation change response = %+v", response)
 	}
+	e.status.Attempt = 3
+	e.probe = func() (string, time.Duration) {
+		e.status.Session.ID = "replacement"
+		return "measured", time.Millisecond
+	}
+	response = s.endpointPing(context.Background(), request)
+	if response.Error != "stale_binding" || response.EndpointPing != nil {
+		t.Fatalf("session change response = %+v", response)
+	}
 }
