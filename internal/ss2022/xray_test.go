@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"bimeron/internal/accesskey"
+	"bimeron/internal/xrayjson"
 )
 
 // TestXrayInterop exercises the independent Xray server when BIMERON_XRAY_BIN is set.
@@ -108,7 +109,21 @@ func TestXrayInterop(t *testing.T) {
 						}
 						endpoint := accesskey.Endpoint{Host: "127.0.0.1", Port: port, Cipher: method, Secret: chain}
 						t.Run(strconv.Itoa(i), func(t *testing.T) {
-							client, err := New(endpoint, net.Dialer{Timeout: 3 * time.Second})
+							var client *Client
+							var err error
+							if os.Getenv("BIMERON_TEST_NATIVE_BROKER") == "1" {
+								peer, closePeer, err := xrayjson.ServeIPC(t.Context(), (&net.Dialer{}).DialContext)
+								if err != nil {
+									t.Fatal(err)
+								}
+								defer closePeer()
+								client, err = NewBrokered(endpoint, peer.DialContext)
+								if err != nil {
+									t.Fatal(err)
+								}
+							} else {
+								client, err = New(endpoint, net.Dialer{Timeout: 3 * time.Second})
+							}
 							if err != nil {
 								t.Fatal(err)
 							}

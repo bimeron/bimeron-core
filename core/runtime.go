@@ -12,11 +12,13 @@ import (
 
 	"bimeron/internal/accesskey"
 	"bimeron/internal/anytls"
+	"bimeron/internal/captiveportal"
 	"bimeron/internal/guard"
 	"bimeron/internal/hysteria2"
 	"bimeron/internal/masque"
 	"bimeron/internal/naive"
 	"bimeron/internal/proxy"
+	"bimeron/internal/routing"
 	"bimeron/internal/socksauth"
 	"bimeron/internal/sshtunnel"
 	"bimeron/internal/ssplugin"
@@ -37,6 +39,7 @@ type platform interface {
 	Open(context.Context, SessionConfig, *flowRouter, func(string, string)) (link, error)
 }
 type networkPath struct {
+	echo      func(*net.IPConn, string) (func([]byte) bool, error)
 	sshPrompt sshtunnel.Prompt
 	identity  string
 	dialer    net.Dialer
@@ -55,8 +58,7 @@ type protectedPlatform interface {
 	// RetainProtection makes the pending release keep the protection
 	// installed: a handover to the next session or a failed cleanup.
 	RetainProtection()
-	// ReleaseError reports a failed removal by the last release; the
-	// protection then stays installed until recover.
+	// ReleaseError reports a failure removing protection or detaching a retained session.
 	ReleaseError() error
 }
 
@@ -82,6 +84,9 @@ func sshOptions(c SessionConfig) sshtunnel.Options {
 // ssh_connection_failed code, unless the session opted in to host-key handling
 // (ssh_host_key_* codes) or is profile-only (ssh_known_hosts_missing).
 func sshFault(err error, c SessionConfig) error {
+	if errors.Is(err, sshtunnel.ErrClientUpdateRequired) {
+		return fault(sshtunnel.ErrClientUpdateRequired.Error(), false)
+	}
 	var hostKey *sshtunnel.HostKeyError
 	if (c.SSHHostKeys != nil || c.SSHProfileOnly) && errors.As(err, &hostKey) {
 		return fault(hostKey.Code, false)
@@ -121,7 +126,7 @@ func (b *vpnBackend) RetainProtection() {
 	}
 }
 
-// ReleaseError reports a failed removal of run-scoped protection.
+// ReleaseError returns the platform error from the last release.
 func (b *vpnBackend) ReleaseError() error {
 	if p, ok := b.platform.(protectedPlatform); ok {
 		return p.ReleaseError()
@@ -184,7 +189,20 @@ func CheckProfileDoH(ctx context.Context, c SessionConfig, prompt sshtunnel.Prom
 	return err
 }
 
-func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata) (*vpn.Handler, transport.StreamDialer, transport.PacketListener, func() error, error) {
+func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata) (_ *vpn.Handler, _ transport.StreamDialer, _ transport.PacketListener, _ func() error, result error) {
+	if c.portalAttempt != nil {
+		suspect := c.portalAttempt(path.identity)
+		var attempt *captiveportal.Attempt
+		ctx, attempt = captiveportal.Observe(ctx)
+		defer func() {
+			if result != nil && ctx.Err() != context.Canceled && attempt.Suspected() {
+				suspect()
+			}
+		}()
+	}
+	if c.xrayConfig != nil {
+		return prepareXrayVPN(lifetime, ctx, c, path, report, metadata)
+	}
 	report("key_resolve", "Resolving access key through outbound interface")
 	p, outbound, endpoints, err := resolveOnPath(ctx, c, path)
 	if err != nil {
@@ -284,7 +302,7 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 	if wg, ok := tcp.(*wireguard.Client); ok {
 		doh = wg.DoH
 	} else {
-		doh = vpn.NewDoHResolver(tcp, c.doh, c.DisableIPv6)
+		doh = vpn.NewDoHResolver(tcp, c.doh, c.DisableIPv6, nil)
 	}
 	check := func() error { _, err := vpn.Check(ctx, tcp, udp, c.DNS); return err }
 	switch {
@@ -313,6 +331,36 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 		return nil, nil, nil, nil, fault("transport_check_failed", true)
 	}
 	if c.endpointChanged != nil {
+		echoEndpoints := endpoints
+		switch client := tcp.(type) {
+		case *wireguard.Client:
+			address := client.Endpoint().String()
+			echoEndpoints = sessionEndpoints{tcp: address, udp: address}
+		case *sshtunnel.Client:
+			echoEndpoints = sessionEndpoints{tcp: client.RemoteAddr().String()}
+		}
+		endpoints.echo = newEndpointEcho(lifetime, path, echoEndpoints, p)
+		policy := c.Policy.Config()
+		allowTLS := p.Type != "wireguard" && policy.Default == routing.Proxy && len(policy.Rules) == 0
+		resolver := vpn.DNSResolver{DoH: doh, TCP: tcp, UDP: udp, Servers: c.DNS, DisableIPv6: c.DisableIPv6}
+		endpoints.facts = func(ctx context.Context, name string) map[string]string {
+			probe, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(lifetime, cancel)
+			defer stop()
+			return vpn.ProfileDiagnosticFacts(probe, resolver, allowTLS, name)
+		}
+		switch p.Type {
+		case "", "ss", "shadowsocks", "vless", "trojan", "vmess", "anytls", "ssh", "socks5", "http":
+			node := endpoints.tcp
+			endpoints.ping = func(ctx context.Context) error {
+				conn, err := outbound.DialContext(ctx, "tcp", node)
+				if err != nil {
+					return err
+				}
+				return conn.Close()
+			}
+		}
 		c.endpointChanged(endpoints)
 	}
 	h := directHandler(lifetime, c, path, report, metadata)
@@ -396,6 +444,10 @@ func (s *vpnSession) Reconnect(ctx context.Context) error {
 	return nil
 }
 func (s *vpnSession) Wait(ctx context.Context) error {
+	var workerDone <-chan struct{}
+	if worker, ok := s.tcp.(*xrayTransport); ok {
+		workerDone = worker.Done
+	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	now := time.Now()
@@ -425,6 +477,8 @@ func (s *vpnSession) Wait(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-workerDone:
+			return fault("xray_worker_exited", true)
 		case <-ticker.C:
 		}
 		if err := monitor.step(ctx, time.Now()); err != nil {
@@ -522,6 +576,10 @@ func (proxyBackend) Open(ctx context.Context, c SessionConfig, report func(strin
 	defer cancel()
 	p, err := c.Resolve(resolveCtx)
 	if err != nil {
+		var hop *SSConfRedirectConsent
+		if errors.As(err, &hop) {
+			return nil, &stageError{code: "access_key_resolve_failed", cause: hop}
+		}
 		if accesskey.IsUnavailable(err) {
 			return nil, fault("access_key_unavailable", false)
 		}

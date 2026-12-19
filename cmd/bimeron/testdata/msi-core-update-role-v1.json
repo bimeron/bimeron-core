@@ -1,0 +1,178 @@
+{
+  "public_keys": {
+    "coordinator": "m9ryJTPA9fJS6N6uw230q5Z/psyq8o7q7+dlJM52PsQ=",
+    "updater": "MZTB4iGATEfwj5f1tfJyhRFjh2mVoz1f+U+B0DK3Dc4="
+  },
+  "expected": {
+    "coordinator": {
+      "schema": 1,
+      "kind": "msi_core_update_role",
+      "architecture": "amd64",
+      "operation": "msi_core_update",
+      "desktop_manifest_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "core_manifest_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "msi_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "source_core_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "target_core_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "release_sequence": 7,
+      "role": "coordinator",
+      "image_name": "coordinator.exe",
+      "image_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+      "key_id": "31574eccee3cc51c"
+    },
+    "updater": {
+      "schema": 1,
+      "kind": "msi_core_update_role",
+      "architecture": "amd64",
+      "operation": "msi_core_update",
+      "desktop_manifest_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "core_manifest_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "msi_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "source_core_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "target_core_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "release_sequence": 7,
+      "role": "updater",
+      "image_name": "updater.exe",
+      "image_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+      "key_id": "1a26a1d535d0de1a"
+    }
+  },
+  "vectors": [
+    {
+      "name": "valid_coordinator",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "mSSz3wLjTThxqu+bXyPJbvQaxQftBHxRrKCpRP2d0AjN9BG72yF6MR/LewfEPrfZGrTAcfsO3TlxnrwUmie9DQ==\n",
+      "floor": 7,
+      "accept": true
+    },
+    {
+      "name": "wrong_signer_coordinator",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "YfYR4t/NUSXhi4mD7I9ON7fAfOYyKcS2gkCBVxBhxcvwmr52TkLWE7UQkUAJ8inBh2QXD2MEv5BFvQ1syhviCQ==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "valid_updater",
+      "role": "updater",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"updater\",\"image_name\":\"updater.exe\",\"image_sha256\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"key_id\":\"1a26a1d535d0de1a\"}\n",
+      "signature": "0MpKtEIoV+nyagiI56tPBqxgnERTB1RNtFWWjHh1zJDXpszbzly27LF3SbeqXWhP7lelIMOPusl09yALxHsZCg==\n",
+      "floor": 7,
+      "accept": true
+    },
+    {
+      "name": "wrong_signer_updater",
+      "role": "updater",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"updater\",\"image_name\":\"updater.exe\",\"image_sha256\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"key_id\":\"1a26a1d535d0de1a\"}\n",
+      "signature": "OPJcP8UBSBrtq2qcEQtKjVreRSHueRV7C7+voBHHkcmVYAUVj1Y6eLyomExGb3nhiR2ueDuWg40Z1IN/BDLlBQ==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_desktop_manifest_sha256",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "At2h5iqqgKxlAjvRahv0olbPBGXh9DKZkgYxoSwZgdn+buODI+beBQ+glRuWKLjo81mhIvZQZiUE02q9UhVxCA==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_core_manifest_sha256",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "rDBG/kpo929n70Db2zNTN27MbQ8Tu9BppiCJzXLCNL70T+vzlT/Di/4swV08jX6WJW3f/wu0ZwmFcyUDWUILBQ==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_architecture",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"arm64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "RwAPIYdPP1mFb++rBSa/pICeZat7uiNL6qoR7cNrR5eWG2Ps+T02Zao5lsi3lGR9BDhjTwyTg7wb6bT1KbDqDw==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_msi_sha256",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "9bVgyZxprsA7TYkwMPJUt249o1Q8vmSTOgg6zZfJihSElaKEHCHKe4FDyQkIGMC/eVyjs0j9xoGTd9HiO9k/AQ==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_source_core_sha256",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "zFn/vX6zidhb2R6EtMJFSV5YBHXVGd0IP8XXx/Wg6wTVshWYKFqfiNZm6XEPE/XLiWxLkfg29abyHkV3l9IVBg==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_target_core_sha256",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "Y3EpjfmJeekkAcROpOQ2yjNJNReDC/aHm2oa4o6J80ZjLj7cIB7JZGc74DyGTBUAnzRoMBauM1/Hh3pKBZGRCg==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_role",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"updater\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "QnRwTy/ldW3lBlzJ3MM1efBUQQGY/WCD59Wc2rD5ISv3TjTuV1Lrj5mcprmf7X/O3VNXFl8oSaTOGOUER6L+Dg==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_image_name",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"different.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "KVBSr3eNvLKW7G7YFDmAUa6zYKWM5uXgpst2jGMlY/Md+RB6I9KHQ6QfS0VwBMh/plduqXxgxaeYbVPUZigEAg==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_image_sha256",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "rpYTeCTgQXQ2Nf44ERZ7cXkinZ9uH43XtNY0/0rFwwJB6WkpUdF5LKASTikNa6pQf2dggCswHZTNDQ8swwOSDQ==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "wrong_key_id",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"0000000000000000\"}\n",
+      "signature": "Egh4XOa1GxZ2pCbwFqJE2ooq2b6NqevZch7rm96kSq+uMvwxb9d9d/6kewZNE90esVI7cceA0P74X6RINeygAw==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "stale_sequence",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "mSSz3wLjTThxqu+bXyPJbvQaxQftBHxRrKCpRP2d0AjN9BG72yF6MR/LewfEPrfZGrTAcfsO3TlxnrwUmie9DQ==\n",
+      "floor": 8,
+      "accept": false
+    },
+    {
+      "name": "duplicate_field",
+      "role": "coordinator",
+      "manifest": "{\"schema\":1,\"schema\":1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "kJ1e5NK/yFWWhh064ZM7rqbeFQetWcfgiTI/iO8JWsPOQT9okONk+v15Z9XkXI3ySDA1s0PmXPmsjdBraTb/CQ==\n",
+      "floor": 7,
+      "accept": false
+    },
+    {
+      "name": "byte_tamper",
+      "role": "coordinator",
+      "manifest": "{\"schema\": 1,\"kind\":\"msi_core_update_role\",\"architecture\":\"amd64\",\"operation\":\"msi_core_update\",\"desktop_manifest_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"core_manifest_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"msi_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"source_core_sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"target_core_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"release_sequence\":7,\"role\":\"coordinator\",\"image_name\":\"coordinator.exe\",\"image_sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"key_id\":\"31574eccee3cc51c\"}\n",
+      "signature": "mSSz3wLjTThxqu+bXyPJbvQaxQftBHxRrKCpRP2d0AjN9BG72yF6MR/LewfEPrfZGrTAcfsO3TlxnrwUmie9DQ==\n",
+      "floor": 7,
+      "accept": false
+    }
+  ]
+}

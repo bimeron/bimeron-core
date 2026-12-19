@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"bimeron/internal/winres"
+	"bimeron/release"
 )
 
 const wintunURL = "https://www.wintun.net/builds/wintun-0.14.1.zip"
@@ -84,13 +85,14 @@ func run() error {
 			return err
 		}
 		ldflags := "-s -w"
-		if target.os == "windows" {
-			ldflags += " -X main.windowsUpdateArtifactContract=1"
-		}
 		if version != "" {
 			ldflags += " -X bimeron/core.Version=" + coreVersion
 		}
-		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", bin, "./cmd/bimeron")
+		args := []string{"build", "-trimpath", "-ldflags", ldflags, "-o", bin}
+		if target.os == "windows" {
+			args = append(args, "-tags", release.WindowsUpdateContractTag)
+		}
+		cmd := exec.Command("go", append(args, "./cmd/bimeron")...)
 		cmd.Dir = root
 		// Default architecture levels, so packages run on every CPU of the
 		// target even if go env -w changed them.

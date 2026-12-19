@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"golang.org/x/sys/windows/svc"
 	"strings"
 	"testing"
+	"time"
 
 	"bimeron/core"
 	"bimeron/internal/control"
@@ -148,5 +150,58 @@ func TestRetainedUpdateRequiresExactLiveProfile(t *testing.T) {
 				t.Fatalf("protection %s, profile %q: %v", protection, actual, err)
 			}
 		}
+	}
+}
+
+func TestManagedMSIReceiptReadinessWithRetainedHold(t *testing.T) {
+	profile := strings.Repeat("ab", 32)
+	generation := strings.Repeat("cd", 32)
+	held := core.Status{
+		State: core.Failed, KillSwitch: core.KillSwitchResidual, LastError: "cleanup_failed_run_recover",
+		ResidualReason: core.ResidualUpdate, ResidualProfile: profile, ResidualGeneration: generation,
+	}
+	const version = "0.4.0-beta.902"
+	for _, tc := range []struct {
+		name    string
+		version string
+		change  func(*control.Response, *string)
+		want    string
+	}{
+		{name: "exact hold"},
+		{name: "wrong version", version: "0.4.0-beta.901", want: "service reported core"},
+		{name: "generic residual", change: func(a *control.Response, _ *string) { a.Status.ResidualReason = "" }, want: "updated service protection unconfirmed"},
+		{name: "wrong profile", change: func(a *control.Response, _ *string) { a.Status.ResidualProfile = strings.Repeat("ef", 32) }, want: "updated service protection unconfirmed"},
+		{name: "unverified transaction", change: func(_ *control.Response, marker *string) { *marker = "" }, want: "updated service protection unconfirmed"},
+		{name: "wrong instance", change: func(a *control.Response, _ *string) { a.Instance = "replacement" }, want: "service status not ready"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := control.Response{Version: control.Version, Instance: "target", Status: held}
+			marker := profile
+			reportedVersion := version
+			if tc.version != "" {
+				reportedVersion = tc.version
+			}
+			if tc.change != nil {
+				tc.change(&status, &marker)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			heldCheck := func(ctx context.Context, wantVersion string) error {
+				return waitUpdatedServiceWithRetainedHold(ctx, wantVersion, profile, func() string { return marker },
+					func(_ context.Context, req control.Request) (control.Response, error) {
+						if req.Command == "hello" {
+							return control.Response{Version: control.Version, Instance: "target", Core: &core.BuildDetails{Version: reportedVersion}}, nil
+						}
+						return status, nil
+					})
+			}
+			err := verifyManagedMSIReceiptReadiness(ctx, version, heldCheck, func(context.Context, control.Request) (control.Response, error) {
+				t.Fatal("redacted readiness used for a held update")
+				return control.Response{}, nil
+			})
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("receipt readiness error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

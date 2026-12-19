@@ -30,6 +30,7 @@ const (
 // or credentials. Events may be dropped if the consumer is slow; Status is authoritative.
 
 type Event struct {
+	DiagnosticSession  string    `json:"-"`
 	ReconnectAttempt   int       `json:",omitempty"`
 	ReconnectLimit     int       `json:",omitempty"`
 	ReconnectCycle     int       `json:",omitempty"`
@@ -44,9 +45,15 @@ type Event struct {
 	ErrorStage         string `json:",omitempty"`
 	LastErrorPermanent bool   `json:",omitempty"`
 }
+type SSConfConsent struct {
+	ID   string `json:"id"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
 type Status struct {
-	ReconnectAttempt int `json:",omitempty"`
-	ReconnectLimit   int `json:",omitempty"`
+	SSConfConsent    *SSConfConsent `json:",omitempty"`
+	ReconnectAttempt int            `json:",omitempty"`
+	ReconnectLimit   int            `json:",omitempty"`
 	// ReconnectCycle is the current or most recent recovery cycle after loss
 	// of an established session; omitted during initial connection attempts.
 	ReconnectCycle int `json:",omitempty"`
@@ -57,6 +64,8 @@ type Status struct {
 	// KillSwitch is KillSwitchActive or KillSwitchHolding while the run owns
 	// kill switch protection; omitted otherwise.
 	KillSwitch string `json:",omitempty"`
+	// NetworkHint is an advisory signal for the current network.
+	NetworkHint string `json:",omitempty"`
 	// ResidualReason is ResidualUpdate when residual protection was kept on
 	// purpose across a service update (ADR 0041); omitted otherwise.
 	ResidualReason string `json:",omitempty"`
@@ -153,11 +162,15 @@ func lastErrorCode(err error) string {
 }
 
 type Engine struct {
+	diagnosticConnect func(context.Context) error
+	endpointEcho      *endpointEcho
+	diagnosticFacts   func(context.Context, string) map[string]string
 	// lifecycle serializes Start and the cancellation step of Stop, so a
 	// kill switch handover cannot interleave with another session change.
 	lifecycle sync.Mutex
 	mu        sync.Mutex
 	recovery  recovery
+	portal    *captivePortalState
 	wake      chan struct{}
 	holding   bool // a failed run keeps kill switch protection until Stop
 	protected bool // the run owns kill switch protection
@@ -194,6 +207,7 @@ type Engine struct {
 	runResult   *runResult
 	cancel      context.CancelFunc
 	active      bool
+	onIdle      func() // called under mu after the run releases its resources
 	factory     func(SessionConfig) backend
 	lastReport  map[string]time.Time
 	stats       *telemetry.Counters
@@ -211,7 +225,18 @@ func (e *Engine) Stats() telemetry.Snapshot {
 	return snapshot
 }
 
+// ProtectionStartFailureReason returns a documented control v1 reason or an empty string.
+func ProtectionStartFailureReason(code string) string {
+	switch code {
+	case "kill_switch_inspect_failed", "kill_switch_arm_failed_run_recover",
+		"kill_switch_pending_run_recover", "cleanup_failed_run_recover":
+		return code
+	}
+	return ""
+}
+
 type runResult struct {
+	acquisitionFailure error
 	protectionAcquired bool
 	writeUpdateHold    func() error // set under mu before teardown commits to retention
 	done               chan struct{}
@@ -300,7 +325,11 @@ func (e *Engine) emitLocked(code, message string) {
 }
 func (e *Engine) eventLocked(code, message string) Event {
 	s := e.statusLocked()
-	return Event{Time: time.Now(), State: s.State, Code: code, Message: message, Attempt: s.Attempt, LastError: s.LastError, ErrorStage: s.ErrorStage, LastErrorPermanent: s.LastErrorPermanent,
+	session := ""
+	if code == "dns_failed" && s.Session != nil && s.Session.Active {
+		session = s.Session.ID
+	}
+	return Event{DiagnosticSession: session, Time: time.Now(), State: s.State, Code: code, Message: message, Attempt: s.Attempt, LastError: s.LastError, ErrorStage: s.ErrorStage, LastErrorPermanent: s.LastErrorPermanent,
 		ReconnectAttempt: s.ReconnectAttempt, ReconnectLimit: s.ReconnectLimit, ReconnectCycle: s.ReconnectCycle, ReconnectPhase: s.ReconnectPhase, NextAttemptAt: s.NextAttemptAt, KillSwitch: s.KillSwitch}
 }
 func (e *Engine) transition(state State, err error) {
@@ -315,6 +344,9 @@ func (e *Engine) transitionLocked(state State, err error) {
 	}
 	if e.status.State == state && (err == nil || e.status.LastError == lastErrorCode(err)) {
 		return
+	}
+	if e.status.State == Connected && state != Connected && e.endpointEcho != nil {
+		e.endpointEcho.retire()
 	}
 	e.status.State = state
 	e.status.Since = time.Now()
@@ -342,7 +374,14 @@ func (e *Engine) transitionLocked(state State, err error) {
 	if state == Connected {
 		e.connectedLocked()
 	}
+	if state == Connected || state == Stopping || state == Disconnected {
+		e.status.NetworkHint = ""
+	}
 	e.emitLocked("state", string(state))
+}
+
+func reportDetachFailure(report func(string, string)) {
+	report("kill_switch_detach_failed", "Could not close the Windows filter session")
 }
 
 func (e *Engine) report(code, message string) {
@@ -460,6 +499,9 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 	observe, tunnel := e.observe, cfg.Name
 	e.network = func() string { return observe(tunnel) }
 	e.status = Status{Session: info, State: Connecting, Since: time.Now()}
+	e.diagnosticConnect = nil
+	e.endpointEcho = nil
+	e.diagnosticFacts = nil
 	if cfg.IKEv2 != nil {
 		e.status.Native = &NativeStatus{ProfileReadiness: "not_checked", CredentialReadiness: "not_checked", CertificateReadiness: "not_checked", Requested: cfg.IKEv2.KillSwitch, WFP: "inactive", DNS: "inactive", RASCleanup: "not_started", DNSCleanup: "not_started", WFPCleanup: "not_started"}
 		cfg.nativeUpdate = func(update func(*NativeStatus)) {
@@ -483,6 +525,12 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 			<-r.done
 			e.mu.Lock()
 			return ErrUpdateResumeConflict
+		}
+		if r.acquisitionFailure != nil {
+			e.mu.Unlock()
+			<-r.done
+			e.mu.Lock()
+			return r.acquisitionFailure
 		}
 	}
 	return nil
@@ -559,6 +607,13 @@ func (e *Engine) markAbandonLocked() {
 func (e *Engine) Stop(ctx context.Context) error {
 	e.lifecycle.Lock()
 	e.mu.Lock()
+	r := e.stopLocked()
+	e.mu.Unlock()
+	e.lifecycle.Unlock()
+	return waitStopped(ctx, r)
+}
+
+func (e *Engine) stopLocked() *runResult {
 	if e.active {
 		e.stopRequested = true
 		e.cancel()
@@ -568,9 +623,10 @@ func (e *Engine) Stop(ctx context.Context) error {
 			e.emitLocked("state", string(Stopping))
 		}
 	}
-	r := e.runResult
-	e.mu.Unlock()
-	e.lifecycle.Unlock()
+	return e.runResult
+}
+
+func waitStopped(ctx context.Context, r *runResult) error {
 	if r == nil {
 		return nil
 	}
@@ -628,6 +684,12 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if e.status.Session != nil {
+			e.diagnosticConnect = endpoints.ping
+			if e.endpointEcho != nil {
+				e.endpointEcho.retire()
+			}
+			e.endpointEcho = endpoints.echo
+			e.diagnosticFacts = endpoints.facts
 			e.status.Session.ServerTCP = endpoints.tcp
 			e.status.Session.ServerUDP = endpoints.udp
 			e.status.Session.ServerTCPName = endpoints.tcpName
@@ -699,9 +761,13 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 			}
 		}
 		release() // includes OS-thread-owned session lock; runs on this goroutine.
-		if owner != nil && !retained && owner.ReleaseError() != nil && result == nil {
-			// Protection is still installed: the stop did not clean up.
-			result = fault("cleanup_failed_run_recover", false)
+		if owner != nil && owner.ReleaseError() != nil {
+			if retained {
+				reportDetachFailure(e.report)
+			} else if result == nil {
+				// Protection is still installed: the stop did not clean up.
+				result = fault("cleanup_failed_run_recover", false)
+			}
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -717,6 +783,9 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 		r.err = result
 		e.active = false
 		e.cancel()
+		if e.onIdle != nil && !handover && !e.exiting {
+			e.onIdle()
+		}
 		close(r.done)
 	}()
 	if err := e.maintenanceBarrier(); err != nil {
@@ -730,6 +799,9 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 	}
 	releaseRun, err := b.Acquire(ctx)
 	if err != nil {
+		if ctx.Err() == nil && ProtectionStartFailureReason(err.Error()) != "" {
+			r.acquisitionFailure = err
+		}
 		if cfg.IKEv2 != nil && err.Error() == "ikev2_existing_kill_switch_requires_recovery" {
 			cfg.updateNative(func(n *NativeStatus) { n.WFP = "unknown"; n.DNS = "unknown"; n.RecoveryRequired = true })
 		}
@@ -751,6 +823,11 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 		e.mu.Unlock()
 	}
 	r.protectionAcquired = owner != nil
+	if owner != nil && cfg.IKEv2 == nil && captivePortalEnabled {
+		cfg.portalAttempt = e.beginPortalAttempt
+		stopWatching := e.watchPortalNetwork(ctx)
+		defer stopWatching()
+	}
 	acquired()
 	for {
 		err, settled := e.connect(ctx, cfg, b)

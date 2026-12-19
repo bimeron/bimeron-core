@@ -21,7 +21,6 @@ import (
 
 	"bimeron/internal/accesskey"
 	"bimeron/internal/guard"
-	"bimeron/internal/streamtransport"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
@@ -159,7 +158,7 @@ func (c *Client) xhttpDownloadClient(d *accesskey.XHTTPDownloadSettings) (*Clien
 	}
 	key, _ := base64.RawURLEncoding.DecodeString(d.PublicKey)
 	sid, _ := hex.DecodeString(d.ShortID)
-	client := &Client{endpoint: accesskey.Endpoint{Host: address, Port: d.Port}, settings: settings, publicKey: key, shortID: sid, dialer: c.dialer, shadowTLS: c.shadowTLS, rootCAs: c.rootCAs, connections: make(map[*streamConn]struct{}), packets: make(map[*packetConn]struct{})}
+	client := &Client{endpoint: accesskey.Endpoint{Host: address, Port: d.Port}, settings: settings, publicKey: key, shortID: sid, dialer: c.dialer, broker: c.broker, shadowTLS: c.shadowTLS, rootCAs: c.rootCAs, connections: make(map[*streamConn]struct{}), packets: make(map[*packetConn]struct{})}
 	c.xhttpDownload = client
 	return client, nil
 }
@@ -226,7 +225,7 @@ func (c *Client) xhttpDial(ctx context.Context) (net.Conn, error) {
 		dialer.KeepAliveConfig.Enable = true
 		dialer.KeepAliveConfig.Idle, dialer.KeepAliveConfig.Interval = period, period
 	}
-	raw, err := streamtransport.Dial(ctx, dialer, address, c.shadowTLS, c.rootCAs)
+	raw, err := c.dialPhysical(ctx, dialer, address)
 	if err != nil {
 		return nil, err
 	}

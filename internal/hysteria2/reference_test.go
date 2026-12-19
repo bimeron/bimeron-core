@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"bimeron/internal/accesskey"
+	"bimeron/internal/xrayjson"
 )
 
 // Build in a separate module with GOWORK=off: the reference server must not use
@@ -103,7 +104,17 @@ func testUnmodifiedReference(t *testing.T, endpoints map[string]string, fp strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := newClient(ctx, p, net.Dialer{}, roots)
+	var c *Client
+	if os.Getenv("BIMERON_TEST_NATIVE_BROKER") == "1" {
+		peer, closePeer, brokerErr := xrayjson.ServeIPC(ctx, (&net.Dialer{}).DialContext)
+		if brokerErr != nil {
+			t.Fatal(brokerErr)
+		}
+		defer closePeer()
+		c, err = newBrokered(ctx, p, peer.DialContext, roots)
+	} else {
+		c, err = newClient(ctx, p, net.Dialer{}, roots)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

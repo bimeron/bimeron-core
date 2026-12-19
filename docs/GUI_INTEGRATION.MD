@@ -190,6 +190,14 @@ echoed in the response; it correlates requests but does not deduplicate them.
 are used only by `auth_reply`; see [CONTROL.MD](CONTROL.MD). Do not send fields
 the server does not know.
 
+For interactive SSH, require numeric `capabilities.sshOperation = 1`.
+Generate a fresh random 128-bit secret per start or resume attempt. Send its
+32 lowercase hexadecimal characters as `ssh_operation` on `start` or
+`resume_update` and on every corresponding poll and reply. Keep it in memory
+and exclude it from logs. Without the capability, ordinary operations remain
+available. A prompt on the new daemon without a secret fails with
+`ssh_client_update_required`. Never retry through unscoped authentication.
+
 Example `hello` response from Windows (capability values vary by platform;
 `core`, most `ikev2` fields, and other optional fields are omitted):
 
@@ -218,6 +226,7 @@ Example `hello` response from Windows (capability values vary by platform;
     "geodata_schema": "v2ray-protobuf",
     "app_split": false,
     "kill_switch": true,
+    "kill_switch_exceptions": ["loopback", "configured_direct_cidrs"],
     "daemon": true,
     "ikev2": {"supported": true, "foreground_only": true, "kill_switch": true, "dns_protection": true, "stats": false},
     "explicit_access": ["shadowsocks", "socks5", "http", "https", "vless", "ssh", "trojan", "naive", "masque", "hysteria2", "tuic", "anytls", "vmess", "naive_quic", "wireguard"],
@@ -242,6 +251,48 @@ kill switch protection across `service update -keep-kill-switch`; read it from
 the installed service before an update (see
 [Keeping kill switch protection across an update](#keeping-kill-switch-protection-across-an-update-windows)).
 Older cores omit it.
+
+When the Windows service advertises `windows_network_observation_contract: 1`
+in `capabilities`, send one `observe_windows_network` request with protocol
+version 1, a request ID, and the instance from `hello`. The service has a
+three-second observation budget. A concurrent observation returns unknown
+facts promptly. Use a separate control connection for this request so ordinary
+status polling can continue. Continue to use `status` for the service's
+kill switch, session and update hold state.
+
+The `windows_network_observation` object contains independent facts:
+
+| Field | Values |
+| --- | --- |
+| `effective_dns` | `tunnel` for a sole all-domains NRPT rule targeting only the tunnel DNS address, `other` for an empty effective NRPT table or an unambiguous all-domains rule without that target, `ambiguous` for other policies, or `unknown` if the read failed. |
+| `local_dns_rule` | `present`, `absent`, or `unknown` for local rules with Bimeron DNS markers. |
+| `routes4`, `routes6` | Counts of exact split-default prefix matches in the active routing table, or `null` if the corresponding read failed. |
+| `protection_filters` | `present`, `absent`, or `unknown` for Bimeron WFP filters. |
+
+The facts are sampled independently. They establish neither ownership of a
+rule or route nor whether DNS or direct traffic can reach its destination.
+
+When `capabilities.windows_network_route_details_contract` is 1, the same
+observation request can also return `route_matches4` and `route_matches6`.
+Each present object has an `entries` array and a `complete` boolean.
+An entry has a CIDR `prefix`, a numeric Windows `interface_index`, and a
+numeric IP address string `next_hop`. An unspecified next hop (`0.0.0.0` or
+`::`) means the route is on-link. The interface index also identifies the
+interface for a link-local IPv6 next hop.
+
+An empty array with `complete: true` confirms zero matches. An absent object
+means details are unavailable. Each array contains at most 32 entries.
+`complete: false` means some matches were omitted due to that limit or
+unavailable entry details. The existing `routes4` and `routes6` fields
+retain their full counts, or `null` on read failure.
+
+The Windows packet backend reports user-visible exceptions in
+`kill_switch_exceptions`. With protection active, `loopback` permits local
+connections over IPv4 and IPv6. With `configured_direct_cidrs`, direct
+routing rules can permit both outgoing connections to matching peers and
+incoming connections from them. DNS restrictions take priority over direct
+CIDR permits. An absent field means the backend or Core version did not
+report exception details.
 
 `reconnect_now` and `kill_switch_hold` describe the recovery contract (see
 [Reconnect recovery and kill switch hold](#reconnect-recovery-and-kill-switch-hold));
@@ -308,6 +359,7 @@ does not mean the VPN is connected.
 | events | `after`: event number, initially 0 | History, cursor, `dropped` |
 | stats | none | Statistics of the last session |
 | stats_snapshot | none | Statistics bound to a session; see [CONTROL.MD](CONTROL.MD#optional-session-bound-statistics) |
+| observe_windows_network | required `id` and `instance` from `hello` | Read-only Windows service observations, advertised by `capabilities.windows_network_observation_contract: 1` |
 | auth_pending / auth_reply | `challenge_id`, `answers` for reply | Interactive SSH authentication; see [below](#ssh-profile-editor-and-interactive-authentication) |
 | reconnect_now | optional `instance` and `session` | Ends a pending recovery wait or retries a failed session with a held kill switch; see [below](#reconnect-recovery-and-kill-switch-hold) |
 | stop | optional `instance` and `session` | Disconnects the session, releases a held kill switch, and waits for cleanup; the daemon keeps running |
@@ -387,7 +439,7 @@ disconnected": kill switch filters may remain after a process crash.
 | `session_already_running` | Reread `status`; do not start a second process |
 | `kill_switch_held` | A failed session holds the kill switch and the new profile does not keep it; offer `stop` first |
 | `reconnect_not_pending` | No recovery wait is pending and no failed session is held; reread `status` |
-| `session_start_failed` | Reread `status` and `LastError` |
+| `session_start_failed` | Read optional `start_failure_reason` and `status.KillSwitch` from the reply. For an accepted start, monitor `status.LastError` and events |
 | `session_stop_failed` | Show a cleanup problem; do not report a successful disconnect |
 | `daemon_shutting_down` | Wait for exit and reconnect to IPC later |
 | `stale_instance`, `stale_session` | A guarded request used outdated state; reread `hello` and `status` |
@@ -557,7 +609,7 @@ Before saving an import, run `bimeron validate --json` and confirm every
 [Trust files](DESKTOP_DOCUMENT_API.MD#trust-files).
 
 While connecting, poll the protected local control socket with
-`{"version":1,"command":"auth_pending"}`. If the reply contains `auth`, show
+`{"version":1,"command":"auth_pending","ssh_operation":"00000000000000000000000000000001"}`. If the reply contains `auth`, show
 each `prompts` entry with masking controlled by its matching `echo` value.
 Keyboard-interactive prompts come from the SSH server. Render them as plain
 text, never as markup, each in its own bidirectionally isolated block (for
@@ -568,12 +620,11 @@ control other than LF (a line break) and TAB, no DEL, no C1 control and no
 bidirectional formatting character, and replaced characters appear as U+FFFD.
 Older cores pass the server's text through, so the GUI must apply the same
 filter itself instead of relying on the core version.
-Send `{"version":1,"command":"auth_reply","challenge_id":"...","answers":["..."]}`.
+Send `{"version":1,"command":"auth_reply","ssh_operation":"00000000000000000000000000000001","challenge_id":"...","answers":["..."]}`.
 The supported challenge kinds are `key_passphrase`, `password`, and
 `keyboard_interactive`. An answer is used once and is never stored in the
 profile, GUI settings, logs, status, or diagnostics. The core times out the
-challenge after two minutes. Older cores reply `unknown_command` to
-`auth_pending`; hide interactive authentication for them. See
+challenge after two minutes. Hide interactive authentication when the core lacks the scoped capability. See
 [SSH.MD](SSH.MD) for the full wire contract, examples, and security limits.
 
 ### Trojan profile editor

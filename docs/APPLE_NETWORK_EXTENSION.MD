@@ -67,7 +67,7 @@ group; see [TN3137: On Mac keychain APIs and implementations](https://developer.
 
 ## Building on a Mac
 
-Requirements: macOS, Go 1.26.11 or newer, Xcode, and Python 3. The build targets
+Requirements: macOS, Go 1.26.12 or newer, Xcode, and Python 3. The build targets
 macOS 13.0 or later and was tested with the macOS 15.5 SDK and Xcode 16.4. To
 build and run the C ABI smoke test without installing the extension:
 
@@ -187,6 +187,19 @@ routes must be confirmed on the first signed launch. Compilation alone does not
 prove it.
 
 ## Verification status
+
+### Current-session checks in the provider
+
+This matrix describes the [reference provider](../apple/PacketTunnel/PacketTunnelProvider.swift) packaged with the technical console shell. For a separately shipped host, record its build and verify its provider implementation and signed runtime observations independently.
+
+| Transition | Provider and core observations | Route, DNS and traffic checks |
+| --- | --- | --- |
+| Start | After settings succeed, `RLStart` accepts the request. On `RLStatus` state `connected`, the provider starts both packet loops and path monitoring and completes startup. Record system VPN status alongside core state. | Inspect both default routes and the all-domain resolver at `198.18.0.2`. Send TCP, UDP and DNS probes, compare proxy and direct source addresses at a controlled destination, and observe provider sockets on the physical interface. |
+| Refusal or failure | Settings failure skips `RLStart`. A rejected start aborts immediately. On a non-null status response, the provider aborts if it sees `failed` or is still waiting past the 90-second deadline. | Check the system VPN status, effective routes and resolver after failure. Test for unintended direct traffic and DNS fallback while settings are active and after teardown. |
+| Path change | The first `NWPathMonitor` sample sets a baseline. A change in path status or sorted available interface names signals `RLNetworkChanged` on the same handle. DNS alone is absent from this comparison. | During loss and recovery, record core state and system settings. Repeat fresh traffic and DNS probes on the new interface, including a DNS-only change. |
+| Stop | The provider cancels the monitor and calls `abort`. This clears its handle before calling `RLStop` and ignores the result. The stop completion therefore also runs on cleanup error. | Check removal of VPN routes and DNS against the pre-start baseline and verify the resulting egress. Observe cleanup and restart separately. |
+
+In the [Go bridge](../cmd/bimeron-apple/main_darwin.go), a stop error returns `-1` after closing the port and keeps the instance for retry. The reference provider has already discarded the handle needed for that retry. The [C ABI smoke test](../apple/Tests/bridge.c) exercises the bridge independently of Swift and system routing.
 
 On October 6, 2026, signing prerequisites were checked over SSH. The local Xcode
 cache showed only a free Personal Team with a Development certificate and no

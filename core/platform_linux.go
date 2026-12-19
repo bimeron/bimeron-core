@@ -113,7 +113,7 @@ func (p *linuxPlatform) Inspect(ctx context.Context, name string, startup bool) 
 		return networkPath{}, codeFault(err, "network_inspect_failed", errors.Is(err, linuxnet.ErrNetworkUnavailable))
 	}
 	identity, _ := json.Marshal(s)
-	return networkPath{identity: string(identity), dns: s.DNS, dialer: net.Dialer{Timeout: 15 * time.Second, Control: linuxnet.BoundDialer(s.Device)}}, nil
+	return networkPath{identity: string(identity), dns: s.DNS, echo: linuxnet.EchoIngress, dialer: net.Dialer{Timeout: 15 * time.Second, Control: linuxnet.BoundDialer(s.Device)}}, nil
 }
 func (p *linuxPlatform) Open(ctx context.Context, c SessionConfig, h *flowRouter, report func(string, string)) (result link, err error) {
 	owned := &cleanup{}

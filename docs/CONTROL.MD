@@ -39,6 +39,14 @@ Response: `version`, the same `id`, `instance` (the daemon process identifier),
 `session_bound_stats`, and `daemon_session_guards`. Existing Status/Event fields retain their capitalized Go
 names, such as `State`, `LastError`, and `Time`; other fields use JSON tags.
 
+For interactive SSH, require numeric `capabilities.sshOperation = 1`.
+Generate a fresh random 128-bit secret per start or resume attempt. Send its
+32 lowercase hexadecimal characters as `ssh_operation` on `start` or
+`resume_update` and on every corresponding poll and reply. Keep it in memory
+and exclude it from logs. Without the capability, ordinary operations remain
+available. A prompt on the new daemon without a secret fails with
+`ssh_client_update_required`. Never retry through unscoped authentication.
+
 The GUI first sends `hello` to obtain the version, instance identifier, platform
 capabilities, and status. An unsupported version returns `unsupported_protocol`.
 Reset the event cursor to 0 when instance changes. Events are a bounded history of
@@ -98,6 +106,15 @@ Error codes: `unsupported_protocol`, `invalid_request`, `invalid_cursor`,
 Check the code, not console text. Connection-failure details are available through
 Status.LastError and events; display a generic message for an unknown diagnostic
 code. Responses do not contain secrets or configuration contents.
+
+When daemon `start` or `resume_update` returns `session_start_failed`, the
+optional `start_failure_reason` identifies an immediate protection failure.
+Its values are `kill_switch_inspect_failed`, `kill_switch_arm_failed_run_recover`,
+`kill_switch_pending_run_recover`, and `cleanup_failed_run_recover`. Read
+`status.KillSwitch` from the same reply for the observed protection state.
+An absent reason preserves the generic error. A refusal to replace held
+protection keeps the existing `kill_switch_held` error. After an accepted
+start, monitor status and events for subsequent connection failures.
 
 Response `error` values are catalog codes, of kind `control` except
 `ikev2_requires_foreground_user_session`, which is of kind `connection`. `Status.LastError`
@@ -201,6 +218,41 @@ service through SCM and verifies the updated service, which already sets the
 new owner. `bimeron version -daemon` sends its request only after these checks,
 so it reports `control_server_untrusted` for such a service instead of its
 version. Core does not show the version that an unverified endpoint claims.
+
+#### Wintun adapter mode
+
+An installed Windows service advertises `capabilities.wintun_adapter_modes: 1`
+in `hello` and `capabilities`. Send these version 1 commands on the service pipe.
+
+```json
+{"version":1,"id":"read-mode","command":"get_wintun_adapter_mode"}
+{"version":1,"id":"write-mode","command":"set_wintun_adapter_mode","wintun_adapter_mode":"first_connect"}
+```
+
+Both replies include the standard `version`, `id`, `instance`, and `status`
+fields. A successful reply also includes the saved `wintun_adapter_mode`, one
+of `precreate`, `first_connect`, or `per_connect`. Ordinary `status` polling
+omits this field. Invalid values return `invalid_request`. A registry write
+failure returns `storage_failed` and preserves the previous
+in-memory preference. After a lost set reply, call get to recover the saved value.
+When the capability is absent on an older Windows SCM service, its behavior is
+equivalent to `per_connect`.
+
+#### Reset the owned Windows Wintun adapter
+
+The installed Windows service advertises `capabilities.wintun_adapter_reset: 1`.
+`get_wintun_adapter_status` returns a top-level `wintun_adapter_state` of
+`absent`, `idle`, `active`, or `busy`. Only `idle` and `active` include a
+`wintun_adapter_token`. Send that token with `reset_wintun_adapter` after any
+user confirmation. Keep the original token if status changes while confirmation
+is open. The service rejects stale or foreign confirmations with
+`wintun_adapter_changed`.
+
+An idle reset releases the owned adapter. An active reset stops the confirmed
+VPN run and completes normal cleanup before returning success. The reset reply
+uses the standard envelope. Refresh adapter status after every outcome.
+Reset leaves the selected mode in place and suppresses preparation until the
+next Wintun connection or service restart.
 
 ### Windows readiness pipe
 
@@ -593,6 +645,21 @@ Progress event codes (not catalog codes):
 | `kill_switch_holding` | Protection was installed at the start of a run |
 | `kill_switch_held` | The run failed and protection is held until stop |
 
+### Captive portal hint
+
+On Windows, a VPN session that holds kill switch protection may include
+`"NetworkHint":"captive_portal"` in `status` while a connection is failing.
+Core uses evidence from the existing upstream handshake. When bootstrap DNS
+returns a private, link-local, or shared-space address, Core also needs a
+failed handshake to that endpoint in the same connection attempt.
+Core emits `captive_portal_suspected`
+once for the current network and omits the field after reaching `connected`,
+on network change, or when stopping. Consumers can read `status` after the
+event and display the sign-in instructions from ADR 0042.
+
+The hint leaves kill switch protection in place. The user can disconnect,
+sign in through a browser, and reconnect. See [ADR 0042](adr/0042-always-on-vpn-at-boot.md).
+
 ### `reconnect_now` command
 
 ```json
@@ -630,3 +697,53 @@ a held session, cleanup and release failures, guarded `reconnect_now` and
 `start` admission, early Windows arming and detach through a stub WFP API, and
 the early Linux nftables guard. Real-network validation on Windows and Linux
 remains a release gate.
+
+## Windows packet VPN diagnostics
+
+When an authenticated service-owner client has an active packet VPN, hello advertises the supported diagnostic operations. The v1 diagnostic contract and catalogue are in [Windows VPN diagnostics](windows-vpn-diagnostics-draft.md). Legacy stats, session controls, foreground profiles and readiness retain their existing commands.
+
+An owner can retrieve a completed report after disconnecting. When a report exists, hello includes `diagnostic_report_available` and `diagnostic_report_job_id`. Request `diagnostic_report` with the current service instance and no job ID for the last terminal report. Supply the snapshot's job ID for the current or interrupted operation. If a service restart interrupts a newer operation, the previous completed report remains accessible. Read successive pages using the returned job ID and cursor. A changed revision requires restarting pagination.
+
+A `diagnostic_changed` event requests a fresh snapshot. A snapshot may include `diagnostic_warning` with its instance, session, attempt, observed_at and code. The service considers two recent runtime DNS failures from the same binding before confirming a local allocation failure with fresh UDP binds. Port inventory runs only on a confirmed allocation failure during an explicit check.
+
+## VPN endpoint Echo
+
+Windows and Linux Core advertise `endpoint_ping_version: 1` in `hello`.
+Clients use the current instance, session, and attempt and send
+`{"version":1,"id":"probe","command":"endpoint_ping","instance":"…","session":"…","attempt":1}`.
+Foreground requests also carry the usual installation identity.
+
+The response contains `endpoint_ping` with `instance`, `session`, `attempt` and
+`outcome`. A `measured` result includes nonnegative integer `elapsed_us`,
+measured on the monotonic clock between the send and receipt of the matching
+Echo Reply. Values from 0 through 999 represent less than one millisecond.
+`timeout` means the request was sent and no matching reply arrived by the
+three-second deadline. `unavailable` covers an overlapping request,
+an ambiguous endpoint, or a socket or path failure. A changed connection
+generation returns `error: "stale_binding"` without a measurement.
+
+The operation uses the session's resolved transport peer and the outbound
+interface selected by Core. IPv4 and IPv6 Echo Replies must match the peer,
+type, identifier, sequence, and random payload. Core keeps the installed
+kill-switch rules in effect. Existing TCP diagnostics retain their original
+wire format. Clients can identify older Core builds by the absence of
+`endpoint_ping_version`.
+
+### SSConf redirect consent
+
+On Windows and Linux, a daemon advertising `capabilities.ssconfRedirectConsent = 1`
+accepts `ssconf_operation` on guarded manual `start` and on `status`. Generate 32
+random bytes per manual operation, encode them as 64 lowercase hex digits and keep
+them in memory. Poll status with the same operation. Keep the instance returned
+by the daemon and discard the operation when the instance or selected profile changes.
+
+Only the owner receives `status.LastError = "ssconf_redirect_consent_required"`
+and `status.SSConfConsent = {"id":"...","from":"https://a.example","to":"https://b.example"}`.
+On explicit confirmation repeat the guarded start with the original config, instance
+and operation, adding `ssconf_consent_id`. The challenge expires after five minutes.
+Each additional cross-origin redirect requires confirmation. A later resolution
+starts with fresh permissions. Never log or persist operation tokens.
+
+## Local SOCKS credentials at daemon start
+
+On Windows and Linux the daemon advertises integer capability `socks_auth_start_v1: 1`. A client offers `socks_auth_start_v1: true` in a credential-free hello. After verifying the daemon instance, capability and acknowledgement, the client can send one guarded proxy start with a `socks_auth` object containing `username` and `password` on the same connection. A profile with explicit listener credentials cannot also take this object.

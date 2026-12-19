@@ -207,6 +207,30 @@ func TestSetupRejectsAdapterNameMismatchBeforeMutation(t *testing.T) {
 	}
 }
 
+func TestInspectRenamesOnlyTheOwnedIdleAdapter(t *testing.T) {
+	const guid = "{10000000-2000-3000-4000-500000000001}"
+	body := `
+ $global:rules = @()
+ $global:target = [pscustomobject]@{Name='Idle';InterfaceGuid='` + guid + `'}
+ $global:foreign = [pscustomobject]@{Name='Bimeron';InterfaceGuid='{10000000-2000-3000-4000-500000000002}'}
+ function Get-NetAdapter { param([switch]$IncludeHidden); @($global:target,$global:foreign) }
+ function Rename-NetAdapter {
+   param($InputObject,$NewName,[switch]$Confirm)
+   $InputObject.Name = $NewName
+ }
+ function Invoke-Inspection { & {` + script + `} }
+ $caught = $false
+ try { $null = Invoke-Inspection } catch { $caught = $_.Exception.Message -like 'Tunnel name is already in use*' }
+ $unchanged = $global:target.Name -eq 'Idle'
+ $global:foreign.Name = 'Foreign'
+ $null = Invoke-Inspection
+ @{caught=$caught;unchanged=$unchanged;owned=$global:target.Name;foreign=$global:foreign.Name} | ConvertTo-Json -Compress`
+	r := mocked(t, Config{Action: "inspect", Name: "Bimeron", AdapterGUID: guid, RenameAdapter: true}, body)
+	if r["caught"] != true || r["unchanged"] != true || r["owned"] != "Bimeron" || r["foreign"] != "Foreign" {
+		t.Fatalf("startup did not restrict the rename to the owned adapter: %v", r)
+	}
+}
+
 // The Group Policy NRPT key, even without rules, makes Windows ignore the
 // session's local rule: inspect refuses to start, after recovering stale
 // Bimeron rules.
@@ -221,5 +245,36 @@ func TestInspectRefusesGroupPolicyNrpt(t *testing.T) {
 	r := mocked(t, Config{Action: "inspect", Name: "Bimeron"}, body)
 	if r["caught"] != true || len(r["removed"].([]any)) != 1 {
 		t.Fatalf("inspect accepted Group Policy NRPT: %v", r)
+	}
+}
+
+// Exercise Recover with the embedded manager and in-memory PowerShell cmdlets.
+func TestRecoverOwnershipBoundary(t *testing.T) {
+	manager := script
+	defer func() { script = manager }()
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureTimeout)
+	defer cancel()
+	script = mockCmdlets + `
+$PSModuleAutoLoadingPreference = 'None'
+Add-DnsClientNrptRule -Comment 'BimeronCore:old-session'
+function Remove-DnsClientNrptRule {
+    param($Name,[switch]$Force)
+    if ($Name -ne 'our-rule') { throw 'foreign DNS removal' }
+    $global:rules = @($global:rules | Where-Object { $_.Name -ne $Name })
+}
+function Remove-NetRoute { throw 'unexpected route removal' }
+& {
+` + manager + `
+}
+if ($global:rules.Count -ne 1 -or $global:rules[0].Name -ne 'other-rule') { throw 'unexpected remaining DNS rules' }
+`
+	if err := Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	script = mockCmdlets + `
+function Get-DnsClientNrptRule { throw 'fixture enumeration failed' }
+` + manager
+	if err := Recover(ctx); err == nil || !strings.Contains(err.Error(), "fixture enumeration failed") {
+		t.Fatalf("Recover lost the enumeration failure: %v", err)
 	}
 }

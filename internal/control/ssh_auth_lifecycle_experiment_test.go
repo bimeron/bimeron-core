@@ -19,15 +19,19 @@ type experimentPromptResult struct {
 }
 
 func experimentPrompt(t *testing.T, s *Server, ctx context.Context) (string, <-chan experimentPromptResult) {
+	return experimentOwnedPrompt(t, s, ctx, testOwner)
+}
+
+func experimentOwnedPrompt(t *testing.T, s *Server, ctx context.Context, owner string) (string, <-chan experimentPromptResult) {
 	t.Helper()
 	done := make(chan experimentPromptResult, 1)
 	go func() {
-		answers, err := s.prompt(ctx, sshtunnel.Challenge{Kind: "password", Prompts: []string{"Test input"}, Echo: []bool{false}})
+		answers, err := s.prompt(ctx, owner, sshtunnel.Challenge{Kind: "password", Prompts: []string{"Test input"}, Echo: []bool{false}})
 		done <- experimentPromptResult{len(answers), err}
 	}()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		r := s.dispatch(context.Background(), Request{Version: Version, Command: "auth_pending"})
+		r := s.dispatch(context.Background(), Request{Version: Version, SSHOperation: owner, Command: "auth_pending"})
 		if r.Auth != nil {
 			return r.Auth.ID, done
 		}
@@ -49,7 +53,7 @@ func experimentResult(t *testing.T, done <-chan experimentPromptResult) experime
 }
 
 func experimentReply(s *Server, id string) Response {
-	return s.dispatch(context.Background(), Request{Version: Version, Command: "auth_reply", ChallengeID: id, Answers: []string{"synthetic-test-value"}})
+	return s.dispatch(context.Background(), Request{Version: Version, SSHOperation: testOwner, Command: "auth_reply", ChallengeID: id, Answers: []string{"synthetic-test-value"}})
 }
 
 func TestSSHAuthLifecycleExperimentStaleAndReuse(t *testing.T) {
@@ -78,50 +82,16 @@ func TestSSHAuthLifecycleExperimentStaleAndReuse(t *testing.T) {
 	}
 }
 
-// The Err barrier lets cancellation win the select before any reply is sent.
-type experimentCanceledContext struct {
-	context.Context
-	observed chan struct{}
-	release  chan struct{}
-}
-
-func (c *experimentCanceledContext) Err() error {
-	close(c.observed)
-	<-c.release
-	return c.Context.Err()
-}
-
 func TestSSHAuthLifecycleExperimentCanceledCleanup(t *testing.T) {
 	s := NewServer(&fakeEngine{})
-	base, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctx := &experimentCanceledContext{base, make(chan struct{}), make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
 	id, done := experimentPrompt(t, s, ctx)
 	cancel()
-	select {
-	case <-ctx.observed:
-	case <-time.After(3 * time.Second):
-		t.Fatal("cancellation was not observed")
-	}
-	// Cancellation has already won the prompt select. Err is held at a barrier,
-	// so dispatch can deterministically consume the still-pending challenge.
-	if experimentReply(s, id).Error != "" {
-		t.Fatal("canceled challenge rejected before cleanup")
-	}
-	s.authMu.Lock()
-	close(ctx.release) // Deferred cleanup cannot complete until authMu is released.
-	select {
-	case <-done:
-		s.authMu.Unlock()
-		t.Fatal("prompt completed while cleanup mutex was held")
-	default:
-	}
-	s.authMu.Unlock()
-	if r := experimentResult(t, done); !errors.Is(r.err, context.Canceled) || r.count != 0 {
-		t.Fatal("accepted reply changed the canceled prompt result")
-	}
 	if experimentReply(s, id).Error != "invalid_auth_challenge" {
-		t.Fatal("canceled challenge reused")
+		t.Fatal("canceled challenge accepted")
+	}
+	if r := experimentResult(t, done); !errors.Is(r.err, context.Canceled) || r.count != 0 {
+		t.Fatal("wrong cancellation result")
 	}
 }
 
@@ -214,7 +184,7 @@ func TestSSHAuthLifecycleExperimentFakeStopRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal("config path unavailable")
 	}
-	start := Request{Version: Version, Command: "start", Config: path}
+	start := Request{Version: Version, SSHOperation: testOwner, Command: "start", Config: path}
 	if s.dispatch(context.Background(), start).Error != "" || e.prompt == nil {
 		t.Fatal("fake callback was not installed")
 	}
@@ -229,7 +199,7 @@ func TestSSHAuthLifecycleExperimentFakeStopRestart(t *testing.T) {
 	var id string
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		r := s.dispatch(context.Background(), Request{Version: Version, Command: "auth_pending"})
+		r := s.dispatch(context.Background(), Request{Version: Version, SSHOperation: testOwner, Command: "auth_pending"})
 		if r.Auth != nil {
 			id = r.Auth.ID
 			break
@@ -268,20 +238,81 @@ func TestSSHAuthLifecycleExperimentFakeStopRestart(t *testing.T) {
 	}
 }
 
-// Model only: pendingAuth has no expiry field. This represents the interval
-// after a timer fires but before prompt's deferred removal acquires authMu.
-// It does not execute the production two-minute timer.
-func TestSSHAuthLifecycleExperimentExpiredPendingModel(t *testing.T) {
+func TestSSHAuthDeadline(t *testing.T) {
 	s := NewServer(&fakeEngine{})
-	p := &pendingAuth{challenge: AuthChallenge{ID: "modeled-expired", Challenge: sshtunnel.Challenge{Prompts: []string{"Test input"}, Echo: []bool{false}}}, reply: make(chan []string, 1)}
-	s.pending = p
-	if experimentReply(s, p.challenge.ID).Error != "" {
-		t.Fatal("modeled expired pending entry was rejected")
+	now := time.Now()
+	s.clock = func() time.Time { return now }
+	id, done := experimentPrompt(t, s, context.Background())
+	s.authMu.Lock()
+	now = now.Add(2 * time.Minute)
+	s.authMu.Unlock()
+	if experimentReply(s, id).Error != "invalid_auth_challenge" {
+		t.Fatal("expired challenge accepted")
 	}
-	if len(p.reply) != 1 || s.pending != nil {
-		t.Fatal("modeled expired entry was not consumed atomically")
+	if r := experimentResult(t, done); r.err != errSSHTimeout {
+		t.Fatal("wrong timeout result")
 	}
-	if experimentReply(s, p.challenge.ID).Error != "invalid_auth_challenge" {
-		t.Fatal("modeled expired entry reused")
+}
+
+func TestSSHAuthOperationReplacement(t *testing.T) {
+	const other = "00000000000000000000000000000002"
+	for _, expired := range []bool{false, true} {
+		s := NewServer(&fakeEngine{})
+		now := time.Now()
+		s.clock = func() time.Time { return now }
+		ctx, cancel := context.WithCancel(context.Background())
+		old, done := experimentPrompt(t, s, ctx)
+		challenge := sshtunnel.Challenge{Prompts: []string{"Input"}, Echo: []bool{false}}
+		if _, err := s.prompt(ctx, other, challenge); err == nil || err.Error() != "SSH challenge already pending" {
+			t.Fatal("second prompt displaced owner")
+		}
+		if expired {
+			s.authMu.Lock()
+			now = now.Add(2 * time.Minute)
+			s.authMu.Unlock()
+		} else {
+			cancel()
+		}
+		current, next := experimentOwnedPrompt(t, s, context.Background(), other)
+		if r := experimentResult(t, done); (expired && r.err != errSSHTimeout) || (!expired && r.err != context.Canceled) {
+			t.Fatal("unexpected terminal result")
+		}
+		cancel()
+		reply := func(owner, id string) string {
+			return s.dispatch(context.Background(), Request{Version: Version, Command: "auth_reply", SSHOperation: owner, ChallengeID: id, Answers: []string{"input"}}).Error
+		}
+		for _, pair := range [][2]string{{testOwner, old}, {testOwner, current}, {other, old}} {
+			if reply(pair[0], pair[1]) != "invalid_auth_challenge" {
+				t.Fatal("stale pair accepted")
+			}
+		}
+		if reply(other, current) != "" || experimentResult(t, next).count != 1 {
+			t.Fatal("replacement failed")
+		}
+		second, again := experimentOwnedPrompt(t, s, context.Background(), other)
+		if second == current || reply(other, second) != "" || experimentResult(t, again).count != 1 {
+			t.Fatal("second round failed")
+		}
+	}
+}
+
+func TestSSHAuthLegacyStart(t *testing.T) {
+	e := &experimentCallbackEngine{}
+	s := NewServer(e)
+	ctx := context.Background()
+	caps := s.dispatch(ctx, Request{Version: Version, Command: "capabilities"})
+	if caps.Capabilities == nil || caps.Capabilities.SSHOperation != 1 {
+		t.Fatal("missing capability")
+	}
+	s.load = func(string) (core.SessionConfig, error) { return core.SessionConfig{}, nil }
+	path, err := filepath.Abs("fake.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := s.dispatch(ctx, Request{Version: Version, Command: "start", Config: path}); r.Error != "" {
+		t.Fatal(r.Error)
+	}
+	if _, err := e.prompt(ctx, sshtunnel.Challenge{}); err != sshtunnel.ErrClientUpdateRequired {
+		t.Fatal("legacy prompt needs upgrade")
 	}
 }

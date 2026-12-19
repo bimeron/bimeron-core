@@ -4,6 +4,7 @@ package config
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -33,6 +34,8 @@ const (
 )
 
 type File struct {
+	SSConfSource     [32]byte `json:"-"`
+	keyFileDigest    [32]byte
 	DoHEndpoints     []dnsconfig.DoHEndpoint
 	Version          int
 	Name             string
@@ -99,6 +102,7 @@ type Parameters struct {
 type Tunnel struct {
 	DoH, DoHBootstrap *string
 	KillSwitch        bool
+	ForwardedTraffic  string
 	IPv6              string
 	Mode              string
 	Name              string
@@ -242,6 +246,11 @@ func parse(b []byte) (*File, error) {
 					return nil, problem.New("boolean_invalid", "[Interface] KillSwitch must be true or false").In(section).At(key).AtLine(line)
 				}
 				c.Tunnel.KillSwitch = value == "true"
+			case "ForwardedTraffic":
+				if value != "vpn-only" && value != "off" {
+					return nil, problem.New("choice_invalid", "ForwardedTraffic must be vpn-only or off").In(section).At(key).AtLine(line).Arg("allowed", "vpn-only, off")
+				}
+				c.Tunnel.ForwardedTraffic = value
 			case "Mode":
 				c.Tunnel.Mode = value
 			case "Name":
@@ -612,7 +621,12 @@ func Load(path string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadBytes(b, path, nil, nil)
+	c, err := loadBytes(b, path, nil, nil)
+	if err == nil && strings.HasPrefix(c.key, "ssconf://") {
+		data := sha256.Sum256(b)
+		c.SSConfSource = sha256.Sum256(append(data[:], c.keyFileDigest[:]...))
+	}
+	return c, err
 }
 
 // ParseData loads an in-memory configuration for sandboxed embedding. File
@@ -1130,6 +1144,7 @@ func loadBaseBytes(c *File, path string, geoIP, geoSite []byte) (*File, error) {
 		if ok, err := c.wireGuardFile(string(b)); ok {
 			return c, err
 		}
+		c.keyFileDigest = sha256.Sum256(b)
 		key = string(b)
 	}
 	c.key = strings.TrimSpace(strings.TrimPrefix(key, "\ufeff"))

@@ -18,6 +18,18 @@ GUI fetches release metadata from the public `bimeron/bimeron-core` repository, 
 
 For a running service, success requires an IPC `hello` response from the service endpoint, with matching expected core version and protocol, within a bounded deadline. A started process alone is insufficient. On failure, stop the new service, restore the old executable, and restore the prior running state. If the service was stopped, preserve that state and check the staged executable before replacement; the next start remains explicit. Owner and boot/recovery settings must be preserved. The core updater leaves VPN disconnected; after verified success, GUI 0.1.2 reconnects the same profile if a VPN connection was active before the update. It does not reconnect after failure or rollback. A failed rollback keeps the backup and reports its location.
 
+Windows release builds select the hold contract with the `bimeron_windows_update_contract` build tag. Release provenance checks the tag, and manifest creation verifies the canonical Windows executable and its architecture before binding the contract to the executable digest.
+
+## Managed Windows MSI inventory
+
+Embed one canonical `BimeronTargetGuiInventoryV1` binary stream in each managed SOURCE and TARGET MSI. List every regular file installed under the Desktop installation root by its exact relative path, byte size, and lowercase SHA-256. Use slash separators and order entries lexically by path. Include the bundled Core, repair payload, geodata, and their notices when packaged. Exclude linker byproducts from the MSI payload itself. The verifier rejects unknown inventory paths outside the admitted runtime types and exact package paths, case collisions, unsafe paths, and installed files that are missing, changed, or absent from the inventory. It retains verified file and directory handles during handoff. The root `bimeron-desktop.exe` must match the signed Desktop parent's GUI digest.
+
+After a managed rollback restores and verifies the running SOURCE and seals its result, Windows removes the backup directory entry while the restored service continues running. A cleanup failure is reported separately from restoration.
+
+The embedded inventory is limited to 64 KiB and 128 files. Each installed member is limited to 64 MiB and the installed tree to 160 MiB. The signed MSI itself is limited to 64 MiB. The coordinator runtime archive has a separate limit.
+
+Sign the SOURCE and TARGET Desktop parents over the final MSI identities and GUI hashes. Provision the signed SOURCE with those parents, the signed TARGET Core archive manifest and archive, and the exact coordinator runtime. Both signed role documents must bind the TARGET Desktop and Core parents, the TARGET MSI, and the SOURCE and TARGET Core executable digests. The updater role must match the installed SOURCE Core, and the coordinator role must match its runtime archive. Recompute the bindings whenever any covered byte changes.
+
 ## Existing releases
 
 Metadata is signed only before publication, over ZIPs prepared locally from the reviewed release commit. Nothing signs metadata for an already published release from its downloaded assets; releases without a manifest (`v0.1.0-beta.1`, `v0.1.0-beta.2`) are not offered as service updates.

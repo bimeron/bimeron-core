@@ -23,7 +23,7 @@ func (l *packetListener) ListenPacket(ctx context.Context) (net.PacketConn, erro
 	if l.client.streamOnly {
 		return nil, fmt.Errorf("native UDP unavailable for wrapped Shadowsocks")
 	}
-	conn, err := l.client.dialer.DialContext(ctx, "udp", l.client.server)
+	conn, err := l.client.dialUDP(ctx, "udp", l.client.server)
 	if err != nil {
 		return nil, err
 	}

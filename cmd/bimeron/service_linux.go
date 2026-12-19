@@ -293,6 +293,7 @@ func installLinuxService(owner uint32, automatic bool) error {
 	if err = copyLinuxServiceFile(source, linuxServiceExecutable); err != nil {
 		return err
 	}
+
 	if err = writeLinuxServiceUnit(owner); err != nil {
 		_ = os.Remove(linuxServiceExecutable)
 		return err
@@ -440,6 +441,9 @@ func uninstallLinuxService() error {
 		return err
 	}
 	if err = os.Remove(linuxServiceExecutable); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err = os.Remove(filepath.Join(linuxServiceDir, "bimeron-xray-worker")); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	_ = os.Remove(linuxServiceDir)

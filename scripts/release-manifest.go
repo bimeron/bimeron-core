@@ -17,6 +17,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"debug/buildinfo"
+	"debug/pe"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	zipPath "path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -169,6 +171,13 @@ func run(tag, dir, compatPath string, verify, requireReviewed bool) error {
 		channel = "beta"
 	}
 	m := manifest{Schema: 1, Tag: tag, CoreVersion: strings.TrimPrefix(tag, "v"), Channel: channel, KeyID: release.KeyID(pub), Compatibility: c}
+	// Historical verification reproduces the published manifest bytes. New
+	// signing always requires positive Windows contract evidence.
+	legacyOrder, err := release.CompareVersions(strings.TrimPrefix(tag, "v"), "0.5.0")
+	if err != nil {
+		return err
+	}
+	allowLegacyWindows := verify && legacyOrder <= 0
 	for _, platform := range []string{"windows", "linux"} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			name := fmt.Sprintf("bimeron-%s-%s-%s.zip", tag, platform, arch)
@@ -189,7 +198,7 @@ func run(tag, dir, compatPath string, verify, requireReviewed bool) error {
 			}
 			artifact := archive{OS: platform, Arch: arch, Name: name, Size: info.Size(), SHA256: hex.EncodeToString(h.Sum(nil))}
 			if platform == "windows" {
-				artifact.UpdateHoldContract, artifact.ExecutableSHA256, err = windowsUpdateMetadata(f, info.Size(), name, arch)
+				artifact.UpdateHoldContract, artifact.ExecutableSHA256, err = windowsUpdateMetadata(f, info.Size(), name, arch, allowLegacyWindows)
 				if err != nil {
 					f.Close()
 					return err
@@ -270,14 +279,20 @@ func cardSign(serial string, pub ed25519.PublicKey, msg []byte) ([]byte, error) 
 	return releasecard.SignManifest(uint32(n), pub, msg, pin, touch)
 }
 
-func windowsUpdateMetadata(archive io.ReaderAt, size int64, path, arch string) (int, string, error) {
+func windowsUpdateMetadata(archive io.ReaderAt, size int64, path, arch string, allowLegacy bool) (int, string, error) {
 	z, err := zip.NewReader(archive, size)
 	if err != nil {
 		return 0, "", err
 	}
 	var executable *zip.File
+	ambiguous := false
+	canonical := "windows-" + arch + "/bimeron.exe"
 	for _, f := range z.File {
-		if f.Name == "windows-"+arch+"/bimeron.exe" {
+		normalized := zipPath.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
+		if f.Name != canonical && strings.EqualFold(zipPath.Base(normalized), "bimeron.exe") {
+			ambiguous = true
+		}
+		if f.Name == canonical {
 			if executable != nil {
 				return 0, "", fmt.Errorf("duplicate Windows executable in %s", path)
 			}
@@ -285,7 +300,10 @@ func windowsUpdateMetadata(archive io.ReaderAt, size int64, path, arch string) (
 		}
 	}
 	if executable == nil {
-		return 0, "", nil
+		if allowLegacy {
+			return 0, "", nil
+		}
+		return 0, "", fmt.Errorf("missing canonical Windows executable in %s", path)
 	}
 	f, err := executable.Open()
 	if err != nil {
@@ -301,19 +319,34 @@ func windowsUpdateMetadata(archive io.ReaderAt, size int64, path, arch string) (
 		return 0, "", fmt.Errorf("Windows executable too large in %s", path)
 	}
 	info, err := buildinfo.Read(bytes.NewReader(data))
-	if err != nil {
-		return 0, "", nil
-	}
 	settings := map[string]string{}
-	for _, setting := range info.Settings {
-		settings[setting.Key] = setting.Value
+	if err == nil {
+		for _, setting := range info.Settings {
+			settings[setting.Key] = setting.Value
+		}
 	}
-	if info.Path != "bimeron/cmd/bimeron" || settings["GOOS"] != "windows" || settings["GOARCH"] != arch {
+	matchesGo := err == nil && info.Path == "bimeron/cmd/bimeron" &&
+		settings["GOOS"] == "windows" && settings["GOARCH"] == arch
+	if settings["-tags"] != release.WindowsUpdateContractTag && allowLegacy {
+		if matchesGo && strings.Contains(" "+settings["-ldflags"]+" ", " -X main.windowsUpdateArtifactContract=1 ") {
+			digest := sha256.Sum256(data)
+			return 1, hex.EncodeToString(digest[:]), nil
+		}
 		return 0, "", nil
 	}
-	if !strings.Contains(" "+settings["-ldflags"]+" ", " -X main.windowsUpdateArtifactContract=1 ") {
-		return 0, "", nil
+	if ambiguous || !executable.Mode().IsRegular() || !matchesGo || info.Main.Path != "bimeron" ||
+		settings["-trimpath"] != "true" || settings["-tags"] != release.WindowsUpdateContractTag {
+		return 0, "", fmt.Errorf("invalid Windows contract executable in %s", path)
+	}
+	image, err := pe.NewFile(bytes.NewReader(data))
+	machine := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}[arch]
+	if err != nil || machine == 0 || image.Machine != machine {
+		return 0, "", fmt.Errorf("invalid Windows PE architecture in %s", path)
+	}
+	if _, ok := image.OptionalHeader.(*pe.OptionalHeader64); !ok ||
+		image.Characteristics&pe.IMAGE_FILE_EXECUTABLE_IMAGE == 0 || image.Characteristics&pe.IMAGE_FILE_DLL != 0 {
+		return 0, "", fmt.Errorf("invalid Windows PE executable in %s", path)
 	}
 	digest := sha256.Sum256(data)
-	return 1, hex.EncodeToString(digest[:]), nil
+	return release.WindowsUpdateContract, hex.EncodeToString(digest[:]), nil
 }

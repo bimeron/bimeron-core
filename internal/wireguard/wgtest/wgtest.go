@@ -60,6 +60,7 @@ type Server struct {
 	Addr   netip.AddrPort
 	Key    KeyPair
 	PSK    [32]byte
+	ipcGet func() (string, error)
 	close  func()
 	listen func(network string, at netip.AddrPort) (any, error)
 }
@@ -85,6 +86,7 @@ func StartAWG(t testing.TB, client KeyPair, awg []string) *Server {
 		t.Fatal(err)
 	}
 	s.Addr = bind.addr()
+	s.ipcGet = dev.IpcGet
 	s.close = dev.Close
 	s.listen = func(network string, at netip.AddrPort) (any, error) {
 		if network == "tcp" {
@@ -117,6 +119,7 @@ func StartUpstream(t testing.TB, client KeyPair) *Server {
 		t.Fatal(err)
 	}
 	s.Addr = bind.addr()
+	s.ipcGet = dev.IpcGet
 	s.close = dev.Close
 	s.listen = func(network string, at netip.AddrPort) (any, error) {
 		if network == "tcp" {
@@ -329,6 +332,20 @@ func (e awgEndpoint) DstToBytes() []byte  { b, _ := netip.AddrPort(e).MarshalBin
 func (e awgEndpoint) DstIP() netip.Addr   { return netip.AddrPort(e).Addr() }
 func (e awgEndpoint) SrcIP() netip.Addr   { return netip.Addr{} }
 
+// PeerEndpoint returns the authenticated client's observed UDP address.
+func (s *Server) PeerEndpoint() (string, error) {
+	state, err := s.ipcGet()
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(state, "\n") {
+		if endpoint, ok := strings.CutPrefix(line, "endpoint="); ok {
+			return endpoint, nil
+		}
+	}
+	return "", fmt.Errorf("peer endpoint unavailable")
+}
+
 // ClientText builds wg-quick text for a client of s. awg lines are
 // AmneziaWG [Interface] options in text form.
 func (s *Server) ClientText(client KeyPair, allowed string, awg ...string) string {
@@ -363,4 +380,22 @@ func init() {
 		Server: []string{"s1=24", "s2=24", "s3=24", "s4=24", "h1=100-199", "h2=200-299", "h3=300-399", "h4=400-499", "header_protection_key=" + Hex(hp), "random_trailers=true", "disable_cookies=true"},
 		Client: []string{"Jc = 4", "Jmin = 30", "Jmax = 60", "S1 = 24", "S2 = 24", "S3 = 24", "S4 = 24", "H1 = 100-199", "H2 = 200-299", "H3 = 300-399", "H4 = 400-499", "HeaderProtectionKey = " + B64(hp), "RandomTrailers = true", "DisableCookies = true", "ContentPaddingAddition = 0-32", "RekeyAfterTime = 100-130", "MaxHandshakeAttempts = 15-20"},
 	}
+}
+
+// ListenUDP opens a receiver inside the reference peer's tunnel.
+func (s *Server) ListenUDP(at netip.AddrPort) (net.PacketConn, error) {
+	socket, err := s.listen("udp", at)
+	if err != nil {
+		return nil, err
+	}
+	return socket.(net.PacketConn), nil
+}
+
+// ListenTCP opens a TCP listener inside the reference peer's tunnel.
+func (s *Server) ListenTCP(at netip.AddrPort) (net.Listener, error) {
+	socket, err := s.listen("tcp", at)
+	if err != nil {
+		return nil, err
+	}
+	return socket.(net.Listener), nil
 }

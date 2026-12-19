@@ -1,0 +1,214 @@
+{
+  "version": 1,
+  "record_type": "A",
+  "slots": [
+    {
+      "slot": 1,
+      "candidates": [
+        {
+          "id": "dns-a-01",
+          "name": "misis.ru"
+        },
+        {
+          "id": "dns-a-17",
+          "name": "mospolytech.ru"
+        }
+      ]
+    },
+    {
+      "slot": 2,
+      "candidates": [
+        {
+          "id": "dns-a-02",
+          "name": "mipt.ru"
+        },
+        {
+          "id": "dns-a-18",
+          "name": "kizhi.karelia.ru"
+        }
+      ]
+    },
+    {
+      "slot": 3,
+      "candidates": [
+        {
+          "id": "dns-a-03",
+          "name": "mai.ru"
+        },
+        {
+          "id": "dns-a-19",
+          "name": "polymus.ru"
+        }
+      ]
+    },
+    {
+      "slot": 4,
+      "candidates": [
+        {
+          "id": "dns-a-04",
+          "name": "mephi.ru"
+        },
+        {
+          "id": "dns-a-20",
+          "name": "museum-kam.ru"
+        }
+      ]
+    },
+    {
+      "slot": 5,
+      "candidates": [
+        {
+          "id": "dns-a-05",
+          "name": "bmstu.ru"
+        },
+        {
+          "id": "dns-a-21",
+          "name": "arcticmuseum.ru"
+        }
+      ]
+    },
+    {
+      "slot": 6,
+      "candidates": [
+        {
+          "id": "dns-a-06",
+          "name": "mirea.ru"
+        },
+        {
+          "id": "dns-a-22",
+          "name": "darwinmuseum.ru"
+        }
+      ]
+    },
+    {
+      "slot": 7,
+      "candidates": [
+        {
+          "id": "dns-a-07",
+          "name": "hse.ru"
+        },
+        {
+          "id": "dns-a-23",
+          "name": "shm.ru"
+        }
+      ]
+    },
+    {
+      "slot": 8,
+      "candidates": [
+        {
+          "id": "dns-a-08",
+          "name": "itmo.ru"
+        },
+        {
+          "id": "dns-a-24",
+          "name": "rusmuseum.ru"
+        }
+      ]
+    },
+    {
+      "slot": 9,
+      "candidates": [
+        {
+          "id": "dns-a-09",
+          "name": "etu.ru"
+        },
+        {
+          "id": "dns-a-25",
+          "name": "spbu.ru"
+        }
+      ]
+    },
+    {
+      "slot": 10,
+      "candidates": [
+        {
+          "id": "dns-a-10",
+          "name": "sfu-kras.ru"
+        },
+        {
+          "id": "dns-a-26",
+          "name": "msu.ru"
+        }
+      ]
+    },
+    {
+      "slot": 11,
+      "candidates": [
+        {
+          "id": "dns-a-11",
+          "name": "omgtu.ru"
+        },
+        {
+          "id": "dns-a-27",
+          "name": "nsu.ru"
+        }
+      ]
+    },
+    {
+      "slot": 12,
+      "candidates": [
+        {
+          "id": "dns-a-12",
+          "name": "pstu.ru"
+        },
+        {
+          "id": "dns-a-28",
+          "name": "tsu.ru"
+        }
+      ]
+    },
+    {
+      "slot": 13,
+      "candidates": [
+        {
+          "id": "dns-a-13",
+          "name": "vvsu.ru"
+        },
+        {
+          "id": "dns-a-29",
+          "name": "tpu.ru"
+        }
+      ]
+    },
+    {
+      "slot": 14,
+      "candidates": [
+        {
+          "id": "dns-a-14",
+          "name": "dvfu.ru"
+        },
+        {
+          "id": "dns-a-30",
+          "name": "urfu.ru"
+        }
+      ]
+    },
+    {
+      "slot": 15,
+      "candidates": [
+        {
+          "id": "dns-a-15",
+          "name": "ssau.ru"
+        },
+        {
+          "id": "dns-a-31",
+          "name": "sfedu.ru"
+        }
+      ]
+    },
+    {
+      "slot": 16,
+      "candidates": [
+        {
+          "id": "dns-a-16",
+          "name": "ksu.ru"
+        },
+        {
+          "id": "dns-a-32",
+          "name": "sibfu.ru"
+        }
+      ]
+    }
+  ]
+}

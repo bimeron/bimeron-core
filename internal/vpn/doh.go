@@ -3,6 +3,8 @@ package vpn
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -31,7 +33,8 @@ type DoHResolver struct {
 	attempts []dohAttempt
 }
 
-func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndpoint, disableIPv6 bool) *DoHResolver {
+// NewDoHResolver uses the platform DoH trust policy unless explicit roots are supplied.
+func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndpoint, disableIPv6 bool, roots *x509.CertPool) *DoHResolver {
 	if len(endpoints) == 0 {
 		return nil
 	}
@@ -47,13 +50,17 @@ func NewDoHResolver(dialer transport.StreamDialer, endpoints []dnsconfig.DoHEndp
 				continue
 			}
 			target := net.JoinHostPort(ip.String(), port)
+			tlsConfig := dohTLSConfig()
+			if roots != nil {
+				tlsConfig = &tls.Config{RootCAs: roots}
+			}
 			tr := &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					dialCtx, cancel := context.WithTimeout(ctx, dnsconfig.ExchangeTimeout)
 					defer cancel()
 					return dialer.DialStream(dialCtx, target)
 				},
-				TLSClientConfig:        dohTLSConfig(),
+				TLSClientConfig:        tlsConfig,
 				TLSHandshakeTimeout:    dnsconfig.ExchangeTimeout,
 				ForceAttemptHTTP2:      true,
 				DisableCompression:     true,

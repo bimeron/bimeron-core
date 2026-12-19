@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +21,7 @@ import (
 	core "bimeron/core"
 	"bimeron/internal/guard"
 	"bimeron/internal/problem"
+	"bimeron/internal/socksauth"
 	"bimeron/internal/sshtunnel"
 	"bimeron/internal/systemvpn"
 	"bimeron/internal/telemetry"
@@ -28,7 +31,14 @@ const Version = 1
 const maxRequest = 16 * 1024
 
 type Request struct {
-	RecoveryIdentity   *RecoveryIdentity `json:"recovery_identity,omitempty"`
+	SSConfOperation  string          `json:"ssconf_operation,omitempty"`
+	SSConfConsentID  string          `json:"ssconf_consent_id,omitempty"`
+	SOCKSAuth        json.RawMessage `json:"socks_auth,omitempty"`
+	SOCKSAuthStartV1 json.RawMessage `json:"socks_auth_start_v1,omitempty"`
+
+	SSHOperation       string            `json:"ssh_operation,omitempty"`
+	WintunAdapterMode  string            `json:"wintun_adapter_mode,omitempty"`
+	WintunAdapterToken string            `json:"wintun_adapter_token,omitempty"`
 	Operation          string            `json:"operation_id,omitempty"`
 	TargetSHA          string            `json:"target_sha256,omitempty"`
 	ResidualProfile    string            `json:"residual_profile,omitempty"`
@@ -45,6 +55,7 @@ type Request struct {
 	After              uint64            `json:"after,omitempty"`
 	ChallengeID        string            `json:"challenge_id,omitempty"`
 	Answers            []string          `json:"answers,omitempty"`
+	RecoveryIdentity   *RecoveryIdentity `json:"recovery_identity,omitempty"`
 }
 type AuthChallenge struct {
 	ID string `json:"id"`
@@ -54,14 +65,35 @@ type LoggedEvent struct {
 	Sequence uint64     `json:"sequence"`
 	Event    core.Event `json:"event"`
 }
+type MSICoreUpdateCoordinator struct {
+	RuntimeArchiveSHA256 string `json:"runtime_archive_sha256"`
+	ImageSHA256          string `json:"image_sha256"`
+}
+
 type Response struct {
-	RecoveryIdentity            *RecoveryIdentity `json:"recovery_identity,omitempty"`
-	Disposition                 string            `json:"disposition,omitempty"`
-	Restore                     *RestoreProof     `json:"restore,omitempty"`
-	UpdateTransaction           string            `json:"update_transaction,omitempty"`
-	ConditionalRecoveryContract int               `json:"conditional_recovery_contract,omitempty"`
-	UpdateCommitSupported       bool              `json:"update_commit_supported,omitempty"`
-	closeAccepted               bool              // internal admission result; never serialized
+	SOCKSAuthStartV1          bool                       `json:"socks_auth_start_v1,omitempty"`
+	WindowsNetworkObservation *windowsNetworkObservation `json:"windows_network_observation,omitempty"`
+
+	WintunAdapterMode           string                    `json:"wintun_adapter_mode,omitempty"`
+	WintunAdapterState          string                    `json:"wintun_adapter_state,omitempty"`
+	WintunAdapterToken          string                    `json:"wintun_adapter_token,omitempty"`
+	EndpointPingVersion         int                       `json:"endpoint_ping_version,omitempty"`
+	EndpointPing                *endpointPingResult       `json:"endpoint_ping,omitempty"`
+	DiagnosticReportJobID       string                    `json:"diagnostic_report_job_id,omitempty"`
+	DiagnosticReportAvailable   bool                      `json:"diagnostic_report_available,omitempty"`
+	DiagnosticWarning           map[string]any            `json:"diagnostic_warning,omitempty"`
+	Ping                        map[string]any            `json:"ping,omitempty"`
+	Diagnostics                 *diagnosticCapabilities   `json:"diagnostics,omitempty"`
+	Diagnostic                  map[string]any            `json:"diagnostic,omitempty"`
+	Report                      map[string]any            `json:"report,omitempty"`
+	Restore                     *RestoreProof             `json:"restore,omitempty"`
+	UpdateTransaction           string                    `json:"update_transaction,omitempty"`
+	UpdateCommitSupported       bool                      `json:"update_commit_supported,omitempty"`
+	closeAccepted               bool                      // internal admission result; never serialized
+	MSICoreUpdateCoordinator    *MSICoreUpdateCoordinator `json:"msi_core_update_coordinator,omitempty"`
+	RecoveryIdentity            *RecoveryIdentity         `json:"recovery_identity,omitempty"`
+	Disposition                 string                    `json:"disposition,omitempty"`
+	ConditionalRecoveryContract int                       `json:"conditional_recovery_contract,omitempty"`
 
 	SessionBoundStats   bool                   `json:"session_bound_stats,omitempty"`
 	DaemonSessionGuards bool                   `json:"daemon_session_guards,omitempty"`
@@ -76,6 +108,7 @@ type Response struct {
 	Instance            string                 `json:"instance"`
 	Version             int                    `json:"version"`
 	Status              core.Status            `json:"status"`
+	StartFailureReason  string                 `json:"start_failure_reason,omitempty"`
 	Error               string                 `json:"error,omitempty"`
 	// Problems explains invalid_configuration; see docs/ERRORS.MD.
 	Problems []*problem.Error `json:"problems,omitempty"`
@@ -112,51 +145,74 @@ type statsSnapshotProvider interface {
 }
 
 type Server struct {
-	ikeGeneration         uint64
-	ikeDisabled           bool
-	ikeOwner              context.Context
-	ikeProfile, ikeServer string
-	ikeMu                 sync.Mutex
-	ikePending            *ikeAuth
-	installation          string
-	build                 func() core.BuildDetails
-	foreground            bool
-	owner                 *ProcessIdentity
-	endpoint              string
-	authorize             func(net.Conn) (func(), error)
-	foregroundDispatch    func(context.Context, Request) Response
-	instance              string
-	engine                Engine
-	command               sync.Mutex
-	mu                    sync.Mutex
-	history               []LoggedEvent
-	sequence              uint64
-	load                  func(string) (core.SessionConfig, error)
-	shutdown              context.CancelFunc
-	closing               bool // protected by command
-	abandonOnExit         atomic.Bool
-	ConditionalRecovery   func(context.Context, string) (string, string)
-	QueryRestore          func(net.Conn, Request) RestoreProof
-	FinalizeRestore       func(context.Context, Request, ProcessWatch) RestoreProof
-	UpdateCommitted       func(string)
-	WriteUpdateHold       func(string, string) error
-	RenewUpdateHold       func(string) func(string) error
+	redirect                      *redirectAttempt // protected by command
+	observeWindowsNetwork         func(context.Context) windowsNetworkObservation
+	windowsNetworkObservationBusy atomic.Bool
+
+	endpointPingBusy         atomic.Bool
+	diagnostics              *diagnosticService
+	ikeGeneration            uint64
+	ikeDisabled              bool
+	ikeOwner                 context.Context
+	ikeProfile, ikeServer    string
+	ikeMu                    sync.Mutex
+	ikePending               *ikeAuth
+	installation             string
+	build                    func() core.BuildDetails
+	foreground               bool
+	owner                    *ProcessIdentity
+	endpoint                 string
+	authorize                func(net.Conn) (func(), error)
+	foregroundDispatch       func(context.Context, Request) Response
+	instance                 string
+	engine                   Engine
+	command                  sync.Mutex
+	mu                       sync.Mutex
+	history                  []LoggedEvent
+	sequence                 uint64
+	load                     func(string) (core.SessionConfig, error)
+	shutdown                 context.CancelFunc
+	closing                  bool // protected by command
+	abandonOnExit            atomic.Bool
+	QueryRestore             func(net.Conn, Request) RestoreProof
+	FinalizeRestore          func(context.Context, Request, ProcessWatch) RestoreProof
+	UpdateCommitted          func(string)
+	WriteUpdateHold          func(string, string) error
+	RenewUpdateHold          func(string) func(string) error
+	MSICoreUpdateCoordinator *MSICoreUpdateCoordinator
+	// WintunAdapterMode is wired only on the installed Windows service pipe.
+	WintunAdapterMode   func(string) (string, error)
+	WintunAdapterStatus func() (string, string)
+	ResetWintunAdapter  func(context.Context, string) string
+	OnServe             func(context.Context)
+	ConditionalRecovery func(context.Context, string) (string, string)
 	// command protects the prepare_update hold for the next service stop.
 	hold *updateHold
 	// PeerProcess, when set, watches the process at the other end of a
 	// readiness connection; a hold then lasts only while that process lives.
 	PeerProcess func(net.Conn) ProcessWatch
-	// clock replaces time.Now in tests of the update hold window.
+	// clock replaces time.Now in deadline tests.
 	clock   func() time.Time
 	authMu  sync.Mutex
 	pending *pendingAuth
 }
+
+var errSSHTimeout = errors.New("SSH authentication timed out")
+
 type pendingAuth struct {
+	owner     string
+	ctx       context.Context
+	deadline  time.Time
+	err       error
 	challenge AuthChallenge
-	reply     chan []string
+	done      chan struct{}
+	answers   []string
 }
 
-func (s *Server) prompt(ctx context.Context, challenge sshtunnel.Challenge) ([]string, error) {
+func (s *Server) prompt(ctx context.Context, owner string, challenge sshtunnel.Challenge) ([]string, error) {
+	if owner == "" {
+		return nil, sshtunnel.ErrClientUpdateRequired
+	}
 	if len(challenge.Prompts) == 0 || len(challenge.Prompts) > 8 || len(challenge.Prompts) != len(challenge.Echo) {
 		return nil, fmt.Errorf("invalid SSH challenge")
 	}
@@ -169,30 +225,49 @@ func (s *Server) prompt(ctx context.Context, challenge sshtunnel.Challenge) ([]s
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, fmt.Errorf("SSH challenge unavailable")
 	}
-	p := &pendingAuth{challenge: AuthChallenge{ID: fmt.Sprintf("%x", id), Challenge: challenge}, reply: make(chan []string, 1)}
+	p := &pendingAuth{challenge: AuthChallenge{ID: fmt.Sprintf("%x", id), Challenge: challenge}, owner: owner, ctx: ctx, deadline: s.now().Add(2 * time.Minute), done: make(chan struct{})}
 	s.authMu.Lock()
+	s.expireAuth()
 	if s.pending != nil {
 		s.authMu.Unlock()
 		return nil, fmt.Errorf("SSH challenge already pending")
 	}
 	s.pending = p
+	timer := time.NewTimer(p.deadline.Sub(s.now()))
 	s.authMu.Unlock()
-	defer func() {
-		s.authMu.Lock()
-		if s.pending == p {
-			s.pending = nil
-		}
-		s.authMu.Unlock()
-	}()
-	timer := time.NewTimer(2 * time.Minute)
 	defer timer.Stop()
 	select {
-	case answers := <-p.reply:
-		return answers, nil
+	case <-p.done:
 	case <-ctx.Done():
-		return nil, ctx.Err()
 	case <-timer.C:
-		return nil, fmt.Errorf("SSH authentication timed out")
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.pending == p {
+		err := ctx.Err()
+		if err == nil {
+			err = errSSHTimeout
+		}
+		s.finishAuth(nil, err)
+	}
+	return p.answers, p.err
+}
+
+// Called with authMu held. Closing done publishes the single terminal result.
+func (s *Server) finishAuth(answers []string, err error) {
+	p := s.pending
+	s.pending = nil
+	p.answers, p.err = answers, err
+	close(p.done)
+}
+
+func (s *Server) expireAuth() {
+	if p := s.pending; p != nil {
+		if err := p.ctx.Err(); err != nil {
+			s.finishAuth(nil, err)
+		} else if !s.now().Before(p.deadline) {
+			s.finishAuth(nil, errSSHTimeout)
+		}
 	}
 }
 
@@ -247,6 +322,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) (result error) {
 			panic(p)
 		}
 	}()
+	if s.OnServe != nil {
+		s.OnServe(ctx)
+	}
 	slots := make(chan struct{}, 32)
 	workers.Add(1)
 	go func() {
@@ -261,6 +339,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) (result error) {
 					return
 				}
 				s.record(e)
+				if s.diagnostics != nil && e.Code == "dns_failed" && e.DiagnosticSession != "" {
+					s.diagnostics.observe(s, e)
+				}
 			}
 		}
 	}()
@@ -299,7 +380,7 @@ func (s *Server) record(e core.Event) {
 }
 func (s *Server) dispatch(ctx context.Context, r Request) Response {
 	answer := Response{Version: Version, ID: r.ID, Instance: s.instance}
-	if r.Command == "start" || r.Command == "resume_update" || r.Command == "stop" || r.Command == "shutdown" || r.Command == "reconnect_now" {
+	if (r.Command == "status" && r.SSConfOperation != "") || r.Command == "start" || r.Command == "resume_update" || r.Command == "stop" || r.Command == "shutdown" || r.Command == "reconnect_now" || r.Command == "reset_wintun_adapter" {
 		s.command.Lock()
 		defer s.command.Unlock()
 	}
@@ -309,7 +390,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 		answer.Status = s.engine.Status()
 		return answer
 	}
-	if r.Version != Version {
+	if !validRedirectRequest(r) {
+		answer.Error = "invalid_request"
+	} else if r.Version != Version {
 		answer.Error = "unsupported_protocol"
 	} else if !s.foreground && (r.Installation != "" || r.PlanToken != "" || r.AcceptRevision != "") {
 		answer.Error = "invalid_request"
@@ -319,7 +402,13 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 		answer.Error = "invalid_request"
 	} else if !s.foreground && !validDaemonGuardRequest(r) {
 		answer.Error = "invalid_request"
+	} else if r.SSHOperation != "" && (!restoreID(r.SSHOperation) || (r.Command != "start" && r.Command != "resume_update" && r.Command != "auth_pending" && r.Command != "auth_reply")) {
+		answer.Error = "invalid_request"
 	} else if r.Command != "auth_reply" && (r.ChallengeID != "" || len(r.Answers) != 0) {
+		answer.Error = "invalid_request"
+	} else if r.Command != "set_wintun_adapter_mode" && r.WintunAdapterMode != "" {
+		answer.Error = "invalid_request"
+	} else if r.Command != "reset_wintun_adapter" && r.WintunAdapterToken != "" {
 		answer.Error = "invalid_request"
 	} else {
 		if r.Command == "start" || r.Command == "resume_update" || r.Command == "stop" || r.Command == "shutdown" || r.Command == "reconnect_now" {
@@ -356,12 +445,32 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			answer.DaemonSessionGuards = !s.foreground
 			c := core.PlatformCapabilities()
+			if supportsRedirect() && !s.foreground {
+				c.SSConfRedirectConsent = 1
+			}
+			if !s.foreground && (runtime.GOOS == "windows" || runtime.GOOS == "linux") {
+				c.SOCKSAuthStartV1 = 1
+			}
+			if s.observeWindowsNetwork != nil {
+				c.WindowsNetworkObservationContract = 1
+				c.WindowsNetworkRouteDetailsContract = 1
+			}
+			if s.WintunAdapterMode != nil {
+				c.WintunAdapterModes = 1
+			}
+			if s.ResetWintunAdapter != nil {
+				c.WintunAdapterReset = 1
+			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.ConditionalRecovery != nil {
 				c.ConditionalRecoveryContract = 1
 			}
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
+			}
+			if s.MSICoreUpdateCoordinator != nil {
+				c.MSICoreUpdateContract = 1
+				answer.MSICoreUpdateCoordinator = s.MSICoreUpdateCoordinator
 			}
 			answer.Capabilities = &c
 			build := s.build()
@@ -371,6 +480,49 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			if r.Config != "" || r.After != 0 {
 				answer.Error = "invalid_request"
 			}
+		case "get_wintun_adapter_status", "reset_wintun_adapter":
+			if s.ResetWintunAdapter == nil || s.WintunAdapterStatus == nil {
+				answer.Error = "unknown_command"
+				break
+			}
+			if r.Config != "" || r.After != 0 {
+				answer.Error = "invalid_request"
+				break
+			}
+			if r.Command == "get_wintun_adapter_status" {
+				answer.WintunAdapterState, answer.WintunAdapterToken = s.WintunAdapterStatus()
+				break
+			}
+			if r.WintunAdapterToken == "" {
+				answer.Error = "invalid_request"
+				break
+			}
+			if s.closing {
+				answer.Error = "wintun_adapter_changed"
+				break
+			}
+			answer.Error = s.ResetWintunAdapter(ctx, r.WintunAdapterToken)
+			if answer.Error != "wintun_adapter_changed" {
+				s.cancelUpdateHold()
+			}
+		case "get_wintun_adapter_mode", "set_wintun_adapter_mode":
+			if s.WintunAdapterMode == nil {
+				answer.Error = "unknown_command"
+				break
+			}
+			if r.Config != "" || r.After != 0 || (r.Command == "set_wintun_adapter_mode" && r.WintunAdapterMode == "") {
+				answer.Error = "invalid_request"
+				break
+			}
+			mode, err := s.WintunAdapterMode(r.WintunAdapterMode)
+			if err != nil {
+				answer.Error = "storage_failed"
+				if err.Error() == "invalid_request" {
+					answer.Error = "invalid_request"
+				}
+				break
+			}
+			answer.WintunAdapterMode = mode
 		case "stats":
 			if r.Config != "" || r.After != 0 {
 				answer.Error = "invalid_request"
@@ -399,12 +551,32 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 			}
 			_, answer.SessionBoundStats = s.engine.(statsSnapshotProvider)
 			c := core.PlatformCapabilities()
+			if supportsRedirect() && !s.foreground {
+				c.SSConfRedirectConsent = 1
+			}
+			if !s.foreground && (runtime.GOOS == "windows" || runtime.GOOS == "linux") {
+				c.SOCKSAuthStartV1 = 1
+			}
+			if s.observeWindowsNetwork != nil {
+				c.WindowsNetworkObservationContract = 1
+				c.WindowsNetworkRouteDetailsContract = 1
+			}
+			if s.WintunAdapterMode != nil {
+				c.WintunAdapterModes = 1
+			}
+			if s.ResetWintunAdapter != nil {
+				c.WintunAdapterReset = 1
+			}
 			c.KillSwitchUpdateResume = s.supportsUpdateResume()
 			if s.ConditionalRecovery != nil {
 				c.ConditionalRecoveryContract = 1
 			}
 			if s.QueryRestore != nil {
 				c.GuardedRestoreContract = 1
+			}
+			if s.MSICoreUpdateCoordinator != nil {
+				c.MSICoreUpdateContract = 1
+				answer.MSICoreUpdateCoordinator = s.MSICoreUpdateCoordinator
 			}
 			answer.Capabilities = &c
 		case "events":
@@ -433,7 +605,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				break
 			}
 			s.authMu.Lock()
-			if s.pending != nil {
+			s.expireAuth()
+			if s.pending != nil && s.pending.owner == r.SSHOperation {
 				copy := s.pending.challenge
 				answer.Auth = &copy
 			}
@@ -444,8 +617,9 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				break
 			}
 			s.authMu.Lock()
+			s.expireAuth()
 			p := s.pending
-			if p == nil || p.challenge.ID != r.ChallengeID || len(r.Answers) != len(p.challenge.Prompts) {
+			if p == nil || p.owner != r.SSHOperation || p.challenge.ID != r.ChallengeID || len(r.Answers) != len(p.challenge.Prompts) {
 				answer.Error = "invalid_auth_challenge"
 			} else {
 				for _, value := range r.Answers {
@@ -455,8 +629,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 					}
 				}
 				if answer.Error == "" {
-					s.pending = nil
-					p.reply <- append([]string(nil), r.Answers...)
+					s.finishAuth(append([]string(nil), r.Answers...), nil)
 				}
 			}
 			s.authMu.Unlock()
@@ -469,16 +642,36 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				answer.Error = "daemon_shutting_down"
 				break
 			}
+			previous := s.redirect
+			if r.SSConfConsentID != "" && (previous == nil || previous.owner != r.SSConfOperation) {
+				answer.Error = "invalid_ssconf_consent"
+				break
+			}
+			s.redirect = nil
 			cfg, err := s.load(r.Config)
 			if err != nil {
 				answer.Error = "invalid_configuration"
-				answer.Problems = problem.List(err)
+				answer.Problems = []*problem.Error{configurationProblem(err)}
 			} else {
+				if r.SOCKSAuth != nil {
+					var pair struct {
+						Username string `json:"username"`
+						Password string `json:"password"`
+					}
+					if cfg.Mode != "proxy" || cfg.ListenUsername != "" || cfg.ListenPassword != "" || !strictRestoreKeys(r.SOCKSAuth, "username", "password") || !strictForegroundJSON(r.SOCKSAuth) || json.Unmarshal(r.SOCKSAuth, &pair) != nil || pair.Username == "" || pair.Password == "" || socksauth.Validate(pair.Username, pair.Password) != nil {
+						answer.Error = "invalid_request"
+						break
+					}
+					cfg.ListenUsername, cfg.ListenPassword = pair.Username, pair.Password
+				}
 				if cfg.IKEv2 != nil {
 					answer.Error = "ikev2_requires_foreground_user_session"
 					break
 				}
-				cfg.SSHPrompt = s.prompt
+				owner := r.SSHOperation
+				cfg.SSHPrompt = func(ctx context.Context, challenge sshtunnel.Challenge) ([]string, error) {
+					return s.prompt(ctx, owner, challenge)
+				}
 				// The daemon's home and SSH agent are not reliably the GUI user's.
 				cfg.SSHDefaultKeys, cfg.SSHNoAgent = false, true
 				if r.Command == "resume_update" {
@@ -488,11 +681,21 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 					}
 					err = s.engine.(updateResumeEngine).ResumeUpdate(ctx, cfg, r.ResidualProfile, r.ResidualGeneration)
 				} else {
+					attempt, ok := s.prepareRedirect(r, &cfg, previous)
+					if !ok {
+						answer.Error = "invalid_ssconf_consent"
+						break
+					}
 					err = s.engine.Start(ctx, cfg)
+					if err == nil {
+						s.redirect = attempt
+					}
 				}
 				if err != nil {
 					answer.Error = "session_start_failed"
-					if errors.Is(err, core.ErrUpdateResumeConflict) {
+					if errors.Is(err, sshtunnel.ErrClientUpdateRequired) {
+						answer.Error = sshtunnel.ErrClientUpdateRequired.Error()
+					} else if errors.Is(err, core.ErrUpdateResumeConflict) {
 						answer.Error = "update_resume_conflict"
 					} else if errors.Is(err, core.ErrSessionRunning) {
 						answer.Error = "session_already_running"
@@ -500,6 +703,8 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 						answer.Error = "kill_switch_held"
 					} else if errors.Is(err, core.ErrEngineExiting) {
 						answer.Error = "daemon_shutting_down"
+					} else {
+						answer.StartFailureReason = core.ProtectionStartFailureReason(err.Error())
 					}
 				}
 			}
@@ -508,6 +713,7 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 				answer.Error = "invalid_request"
 				break
 			}
+			s.redirect = nil
 			// A user's stop wins over an update hold that has not applied yet.
 			s.cancelUpdateHold()
 			if err := s.engine.Stop(ctx); err != nil {
@@ -533,6 +739,12 @@ func (s *Server) dispatch(ctx context.Context, r Request) Response {
 	answer.Status = s.engine.Status()
 	if r.Command == "hello" && answer.Error == "" && s.ConditionalRecovery != nil && answer.Status.KillSwitch == core.KillSwitchResidual && answer.Status.ResidualReason == "" {
 		answer.RecoveryIdentity = s.inspectRecovery(ctx)
+	}
+	if answer.Error == "" && r.SSConfOperation != "" && (r.Command == "status" || r.Command == "start") && s.redirect != nil && s.redirect.owner == r.SSConfOperation && answer.Status.State == core.Failed {
+		if challenge := s.redirect.challenge(s.now()); challenge != nil {
+			answer.Status.SSConfConsent = challenge
+			answer.Status.LastError = "ssconf_redirect_consent_required"
+		}
 	}
 	return answer
 }
@@ -570,27 +782,78 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	reader := bufio.NewReader(io.LimitReader(c, maxRequest+1))
-	line, err := reader.ReadBytes('\n')
-	if err != nil || len(line) > maxRequest {
-		return
+	reader := bufio.NewReaderSize(c, maxRequest+1)
+	negotiated := false
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err != nil || len(line) > maxRequest {
+			return
+		}
+		if !s.handleFrame(ctx, c, line, negotiated) {
+			return
+		}
+		negotiated = true
+		if c.SetReadDeadline(time.Now().Add(10*time.Second)) != nil {
+			return
+		}
 	}
-	if !strictForegroundJSON(line) || (!s.foreground && !validDaemonGuardJSON(line)) {
-		return
+}
+
+func (s *Server) handleFrame(ctx context.Context, c net.Conn, line []byte, negotiated bool) bool {
+	var header struct {
+		Command  string          `json:"command"`
+		Auth     json.RawMessage `json:"socks_auth"`
+		Offer    json.RawMessage `json:"socks_auth_start_v1"`
+		Instance string          `json:"instance"`
+		ID       string          `json:"id"`
+	}
+	err := json.Unmarshal(line, &header)
+	extended := negotiated || header.Auth != nil || header.Offer != nil
+	valid := err == nil && strictForegroundJSON(line) && (s.foreground || validDaemonGuardJSON(line))
+	if extended {
+		if negotiated {
+			valid = valid && header.Command == "start" && header.Instance != "" && header.Auth != nil && header.Offer == nil
+		} else {
+			valid = valid && header.Command == "hello" && string(header.Offer) == "true" && header.Auth == nil
+		}
+		if s.foreground || !valid {
+			if len(header.ID) > 64 {
+				header.ID = ""
+			}
+			s.writeResponse(c, Response{Version: Version, Instance: s.instance, ID: header.ID, Error: "invalid_request"})
+			return false
+		}
+	}
+	if !valid {
+		return false
+	}
+
+	if header.Command == "endpoint_ping" {
+		s.writeResponse(c, s.endpointPing(ctx, line))
+		return false
+	}
+	if header.Command == "observe_windows_network" {
+		s.writeResponse(c, s.windowsNetworkObservation(ctx, line))
+		return false
+	}
+	if s.diagnostics != nil && !s.foreground && strings.HasPrefix(header.Command, "diagnostic_") {
+		answer := s.diagnostics.request(s, c, line)
+		s.writeResponse(c, answer)
+		return false
 	}
 	var r Request
 	decoder := json.NewDecoder(bytesReader(line))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&r) != nil {
-		return
+		return false
 	}
 	var extra any
 	if decoder.Decode(&extra) != io.EOF {
-		return
+		return false
 	}
 	var answer Response
 	if r.RecoveryIdentity != nil {
-		return
+		return false
 	}
 	if r.Command == "query_restore" || r.Operation != "" || r.TargetSHA != "" {
 		answer = Response{Version: Version, Instance: s.instance, ID: r.ID, Error: "invalid_request"}
@@ -607,19 +870,46 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		answer = s.dispatch(ctx, r)
 	}
 	closeAccepted := answer.closeAccepted
+	if r.Command == "hello" && answer.Error == "" && s.endpointPingSupported() {
+		answer.EndpointPingVersion = 1
+	}
+	if r.Command == "hello" && answer.Error == "" && s.diagnostics != nil && !s.foreground && s.diagnostics.owner(c) {
+		s.diagnostics.mu.Lock()
+		answer.DiagnosticReportAvailable = s.diagnostics.last != nil
+		if answer.DiagnosticReportAvailable {
+			answer.DiagnosticReportJobID = s.diagnostics.last.id
+		}
+		s.diagnostics.mu.Unlock()
+		if supportedDiagnosticStatus(answer.Status) {
+			answer.Diagnostics = &diagnosticCapabilities{1, []string{"dns_series"}}
+			if s.diagnostics.bindProbe != nil {
+				answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "quick", "repair")
+			}
+			if _, ok := s.engine.(diagnosticProbeProvider); ok {
+				answer.Diagnostics.Actions = append(answer.Diagnostics.Actions, "ping")
+			}
+		}
+	}
+	answer.SOCKSAuthStartV1 = header.Offer != nil && answer.Error == "" && answer.Capabilities != nil && answer.Capabilities.SOCKSAuthStartV1 == 1
+	written := s.writeResponse(c, answer)
+	if ((r.Command == "shutdown" && answer.Error == "") || closeAccepted) && s.shutdown != nil {
+		s.shutdown()
+	}
+	return written && answer.SOCKSAuthStartV1
+}
+
+func (s *Server) writeResponse(c net.Conn, answer Response) bool {
 	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	answer.Owner = s.owner
 	answer.Installation = s.installation
 	answer.Endpoint = s.endpoint
 	encoded, encodeErr := json.Marshal(answer)
 	if encodeErr != nil || len(encoded)+1 > 256*1024 {
-		answer = Response{Installation: s.installation, ID: r.ID, Version: Version, Instance: s.instance, Owner: s.owner, Endpoint: s.endpoint, Error: "response_too_large"}
+		answer = Response{Installation: s.installation, ID: answer.ID, Version: Version, Instance: s.instance, Owner: s.owner, Endpoint: s.endpoint, Error: "response_too_large"}
 		encoded, _ = json.Marshal(answer)
 	}
-	_, _ = c.Write(append(encoded, '\n'))
-	if ((r.Command == "shutdown" && answer.Error == "") || closeAccepted) && s.shutdown != nil {
-		s.shutdown()
-	}
+	n, err := c.Write(append(encoded, '\n'))
+	return err == nil && n == len(encoded)+1 && answer.Error == ""
 }
 
 type updateResumeEngine interface {
@@ -630,4 +920,26 @@ type updateResumeEngine interface {
 func (s *Server) supportsUpdateResume() bool {
 	engine, ok := s.engine.(updateResumeEngine)
 	return !s.foreground && ok && engine.SupportsUpdateResume()
+}
+
+// ServiceInstance identifies the current control service lifetime.
+func (s *Server) ServiceInstance() string { return s.instance }
+
+// configurationProblem keeps catalog text and numeric locations in control responses.
+// Free-form parser messages and field names can contain profile input.
+func configurationProblem(err error) *problem.Error {
+	fallback := problem.Text(problem.Unclassified, "en", nil)
+	p, ok := problem.As(err)
+	if !ok || p.Code == problem.Unclassified || !problem.Known(p.Code) {
+		return problem.New(problem.Unclassified, fallback)
+	}
+	message := problem.Text(p.Code, "en", nil)
+	if len(problem.Placeholders(message)) != 0 {
+		message = fallback
+	}
+	result := problem.New(p.Code, message).AtLine(max(0, p.Line)).AtRule(max(0, p.Rule))
+	if p.Document == "wireguard" {
+		result.InDocument("wireguard")
+	}
+	return result
 }

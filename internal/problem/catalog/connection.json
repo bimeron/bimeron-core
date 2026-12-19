@@ -10,6 +10,11 @@
       "en": "Could not get the access key from your provider. Check your internet connection and try again.",
       "ru": "Не удалось получить ключ доступа у провайдера. Проверьте подключение к интернету и повторите попытку."
     },
+    "ssconf_redirect_consent_required": {
+      "kind": "connection",
+      "en": "The SSConf server redirected to another site. Confirmation is required.",
+      "ru": "Сервер SSConf перенаправил запрос на другой сайт. Требуется подтверждение."
+    },
     "access_key_unavailable": {
       "kind": "connection",
       "en": "Your provider did not return a working access key. The key may have expired or been revoked; get a new one from your provider.",
@@ -490,6 +495,11 @@
       "en": "The VPN session ended unexpectedly. Connect again.",
       "ru": "Сеанс VPN неожиданно завершился. Подключитесь снова."
     },
+    "ssh_client_update_required": {
+      "kind": "connection",
+      "en": "Update Bimeron Desktop to use interactive SSH authentication.",
+      "ru": "Обновите Bimeron Desktop для интерактивной аутентификации по SSH."
+    },
     "ssh_connection_failed": {
       "kind": "connection",
       "en": "Could not connect to the SSH server. Check the server address, the user name, the key or password, and the server's host key.",
@@ -534,6 +544,21 @@
       "kind": "connection",
       "en": "The server did not pass the connection test. Check the server address, port and key, and your internet connection.",
       "ru": "Сервер не прошёл проверку подключения. Проверьте адрес, порт и ключ сервера, а также подключение к интернету."
+    },
+    "xray_worker_unavailable": {
+      "kind": "connection",
+      "en": "The pinned XRAY_JSON worker is unavailable.",
+      "ru": "The pinned XRAY_JSON worker is unavailable."
+    },
+    "xray_worker_start_failed": {
+      "kind": "connection",
+      "en": "The XRAY_JSON worker could not start.",
+      "ru": "The XRAY_JSON worker could not start."
+    },
+    "xray_worker_exited": {
+      "kind": "connection",
+      "en": "The XRAY_JSON worker exited. Core will retry the connection.",
+      "ru": "The XRAY_JSON worker exited. Core will retry the connection."
     },
     "transport_unavailable": {
       "kind": "connection",

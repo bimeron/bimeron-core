@@ -2,6 +2,7 @@
 package provenance
 
 import (
+	"bimeron/release"
 	"bytes"
 	"debug/buildinfo"
 	"debug/elf"
@@ -64,6 +65,9 @@ func checkCLIBinary(b []byte, goos, goarch, revision, path, module string) error
 		"-buildmode": "exe", "-compiler": "gc", "-trimpath": "true", "CGO_ENABLED": "0",
 		"GOOS": goos, "GOARCH": goarch,
 		"vcs": "git", "vcs.revision": revision, "vcs.modified": "false",
+	}
+	if goos == "windows" {
+		want["-tags"] = release.WindowsUpdateContractTag
 	}
 	return checkSettings(info, goarch, want)
 }

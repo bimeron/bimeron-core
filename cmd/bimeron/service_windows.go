@@ -28,12 +28,13 @@ import (
 
 const serviceName = "BimeronCore"
 
-var windowsUpdateArtifactContract string
 var guardedRestoreTargetBuild string
 
 type windowsService struct {
 	owner  string
 	listen func(string) (net.Listener, error)
+	// Set only by verified installed SOURCE provisioning.
+	msiCoreUpdateAuthorize func(context.Context, msiCoreUpdateJournal, string, func() core.Status) func(net.Conn) (msiCoreUpdatePeer, func(), error)
 	// updateHold overrides the record of protection kept across an update;
 	// the installed service keeps it next to its executable.
 	updateHold *core.UpdateHold
@@ -79,11 +80,66 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	defer cancel()
 	done := make(chan error, 1)
 	hold := h.holdRecord()
-	engine := core.New(core.Options{ResidualProtection: true, UpdateHold: hold})
+	options := core.Options{ResidualProtection: true, UpdateHold: hold}
+	var engine *core.Engine
+	var wintun *core.ServiceWintun
+	if h.listen == nil {
+		mode, settingsErr := readWintunAdapterMode()
+		if settingsErr != nil && log != nil {
+			log.Warning(1, "wintun_adapter_mode_read_failed")
+		}
+		engine, wintun = core.NewWindowsServiceEngine(options, mode)
+	} else {
+		engine = core.New(options)
+	}
 	server := control.NewServer(engine)
 	if hold != nil {
 		server.ConditionalRecovery = engine.ConditionalRecovery
 	}
+	server.EnableWindowsNetworkObservation()
+	if wintun != nil {
+		server.WintunAdapterStatus = wintun.AdapterStatus
+		server.ResetWintunAdapter = func(ctx context.Context, token string) string {
+			err := wintun.ResetAdapter(ctx, token)
+			switch {
+			case err == nil:
+				return ""
+			case errors.Is(err, core.ErrWintunAdapterChanged):
+				return "wintun_adapter_changed"
+			case ctx.Err() != nil:
+				return "session_stop_failed"
+			default:
+				return "cleanup_failed_run_recover"
+			}
+		}
+		server.WintunAdapterMode = func(mode string) (string, error) {
+			if mode == "" {
+				return wintun.Mode(), nil
+			}
+			if !core.ValidWintunAdapterMode(mode) {
+				return "", errors.New("invalid_request")
+			}
+			if err := wintun.SetMode(mode, saveWintunAdapterMode); err != nil {
+				return "", errors.New("storage_failed")
+			}
+			return mode, nil
+		}
+	}
+	if h.listen == nil {
+		path, storeErr := serviceDiagnosticStore(h.owner)
+		if storeErr == nil {
+			osVersion := windows.RtlGetVersion()
+			storeErr = server.ConfigureServiceDiagnostics(ctx, control.ServiceDiagnosticsConfig{
+				Owner:          func(c net.Conn) bool { sid, err := restoreCaller(c); return err == nil && sid == h.owner },
+				WindowsVersion: fmt.Sprintf("%d.%d.%d", osVersion.MajorVersion, osVersion.MinorVersion, osVersion.BuildNumber),
+				Store:          path, Bind: windowsnet.ProbeTunnelUDPAllocation, PortOwner: windowsnet.InspectDiagnosticPortOwner, RestartMSI: windowsnet.RestartDiagnosticMSI, VirtualDNS: windowsnet.ProbeVirtualDNS,
+			})
+		}
+		if storeErr != nil && log != nil {
+			log.Warning(1, "diagnostic_store_unavailable")
+		}
+	}
+
 	if hold != nil && guardedRestoreTargetBuild == "1" {
 		wireRestoreService(server, engine, h.owner, hold)
 	}
@@ -121,7 +177,36 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 		}
 		go serveServiceReadiness(ctx, server, readiness, cancel)
 	}
-	go func() { done <- server.Serve(ctx, l) }()
+	if h.listen == nil && h.msiCoreUpdateAuthorize != nil {
+		if err := startProvisionedMSICoreUpdateListener(ctx, h.owner, func(j msiCoreUpdateJournal) func(net.Conn) (msiCoreUpdatePeer, func(), error) {
+			return h.msiCoreUpdateAuthorize(ctx, j, server.ServiceInstance(), engine.Status)
+		}, &server.MSICoreUpdateCoordinator); err != nil {
+			if historyErr := startMSICoreUpdateHistory(ctx, h.owner, server.ServiceInstance()); historyErr != nil && log != nil {
+				log.Error(1, "msi_update_listener_failed")
+			}
+		}
+	}
+	if wintun != nil {
+		server.OnServe = func(serveCtx context.Context) {
+			wintun.Prepare(serveCtx, func(elapsed time.Duration, err error) {
+				if log == nil {
+					return
+				}
+				if err != nil {
+					log.Warning(1, "wintun_adapter_prepare_failed")
+				} else {
+					log.Info(1, fmt.Sprintf("Wintun adapter prepared in %d ms", elapsed.Milliseconds()))
+				}
+			})
+		}
+	}
+	go func() {
+		err := server.Serve(ctx, l)
+		if wintun != nil {
+			err = errors.Join(err, wintun.Close())
+		}
+		done <- err
+	}()
 	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	changes <- status
 	if log != nil {
@@ -195,6 +280,42 @@ func serviceInstallDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(root, "Bimeron Core"), nil
+}
+
+func serviceDiagnosticStore(owner string) (string, error) {
+	sid, err := windows.StringToSid(owner)
+	if err != nil {
+		return "", err
+	}
+	root, err := serviceInstallDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(root, "Diagnostics")
+	if err = os.Mkdir(path, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	data, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok || !info.IsDir() || data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return "", errors.New("unsafe diagnostic directory")
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return "", err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return "", err
+	}
+	err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(path, sid.String()+".json"), nil
 }
 
 // uninstallWindowsService removes the service and its artifacts. It also
@@ -284,12 +405,14 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		return fmt.Errorf("usage: bimeron service install [-automatic] | update -source <absolute-path> -version <version> -sha256 <executable-sha256> | describe | start | stop | status | uninstall")
 	}
 	if args[0] == "update-contract" && len(args) == 1 {
-		contract := windowsUpdateArtifactContract
-		if contract == "" {
-			contract = "1"
-		}
-		fmt.Printf("{\"kill_switch_update_hold_contract\":%s}\n", contract)
+		fmt.Printf("{\"kill_switch_update_hold_contract\":%d}\n", windowsUpdateArtifactContract)
 		return nil
+	}
+	if args[0] == "run-msi-updater" {
+		return runStockMSIUpdater(args[1:])
+	}
+	if args[0] == "provision-msi-core-update" {
+		return provisionMSICoreUpdateCommand(args[1:])
 	}
 	if args[0] == "run" {
 		if len(args) != 2 {
@@ -302,7 +425,7 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		if err != nil || !isService {
 			return fmt.Errorf("service run requires SCM")
 		}
-		return svc.Run(serviceName, windowsService{owner: args[1]})
+		return svc.Run(serviceName, newInstalledWindowsService(args[1]))
 	}
 	if args[0] == "status" {
 		if len(args) != 1 {
@@ -398,6 +521,7 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		if err = copyServiceFile(executable, dest); err != nil {
 			return err
 		}
+
 		dll := filepath.Join(dir, "wintun.dll")
 		// Verify the copies inside the protected directory against the pinned
 		// release digests; the source folder may be writable by other users.

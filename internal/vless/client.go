@@ -29,6 +29,7 @@ type Client struct {
 	id                 [16]byte
 	publicKey, shortID []byte
 	dialer             net.Dialer
+	broker             func(context.Context, string, string) (net.Conn, error)
 	rootCAs            *x509.CertPool
 	shadowTLS          *accesskey.ShadowTLS
 	mu                 sync.Mutex
@@ -70,6 +71,26 @@ func New(profile accesskey.Profile, dialer net.Dialer) (*Client, error) {
 	key, _ := base64.RawURLEncoding.DecodeString(v.PublicKey)
 	sid, _ := hex.DecodeString(v.ShortID)
 	return &Client{endpoint: profile.TCP, settings: v, id: id, publicKey: key, shortID: sid, dialer: dialer, shadowTLS: profile.ShadowTLS, connections: make(map[*streamConn]struct{}), packets: make(map[*packetConn]struct{})}, nil
+}
+
+// NewBrokered keeps the physical stream in the parent broker.
+func NewBrokered(profile accesskey.Profile, dial func(context.Context, string, string) (net.Conn, error)) (*Client, error) {
+	if dial == nil || profile.ShadowTLS != nil || strings.Contains(profile.VLESS.ALPN, "h3") {
+		return nil, fmt.Errorf("unsupported brokered VLESS configuration")
+	}
+	client, err := New(profile, net.Dialer{})
+	if err != nil {
+		return nil, err
+	}
+	client.broker = dial
+	return client, nil
+}
+
+func (c *Client) dialPhysical(ctx context.Context, dialer net.Dialer, address string) (net.Conn, error) {
+	if c.broker != nil {
+		return c.broker(ctx, "tcp", address)
+	}
+	return streamtransport.Dial(ctx, dialer, address, c.shadowTLS, c.rootCAs)
 }
 
 func (c *Client) open(ctx context.Context, command byte, destination string) (*streamConn, error) {
@@ -130,7 +151,7 @@ func (c *Client) open(ctx context.Context, command byte, destination string) (*s
 	}
 	setup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	raw, err := streamtransport.Dial(setup, c.dialer, net.JoinHostPort(c.endpoint.Host, strconv.Itoa(c.endpoint.Port)), c.shadowTLS, c.rootCAs)
+	raw, err := c.dialPhysical(setup, c.dialer, net.JoinHostPort(c.endpoint.Host, strconv.Itoa(c.endpoint.Port)))
 	if err != nil {
 		if setup.Err() != nil {
 			return nil, setup.Err()
@@ -163,7 +184,7 @@ func (c *Client) open(ctx context.Context, command byte, destination string) (*s
 		if c.settings.WSEarlyData > 0 && len(header) <= c.settings.WSEarlyData {
 			early = header
 		}
-		conn, err = c.webSocket(conn, early)
+		conn, err = c.webSocket(ctx, conn, early)
 		if err != nil {
 			return nil, err
 		}
@@ -229,7 +250,7 @@ func (c *Client) tlsHandshake(ctx context.Context, raw net.Conn) (net.Conn, erro
 // SetRootCAs supplies a trust store before opening transport streams.
 func (c *Client) SetRootCAs(roots *x509.CertPool) { c.rootCAs = roots }
 
-func (c *Client) webSocket(conn net.Conn, early []byte) (net.Conn, error) {
+func (c *Client) webSocket(ctx context.Context, conn net.Conn, early []byte) (net.Conn, error) {
 	host := c.settings.WSHost
 	if host == "" {
 		host = c.settings.ServerName
@@ -241,7 +262,7 @@ func (c *Client) webSocket(conn net.Conn, early []byte) (net.Conn, error) {
 	if path == "" {
 		path = "/"
 	}
-	return streamtransport.WebSocket(conn, "wss", host, path, early)
+	return streamtransport.WebSocket(ctx, conn, "wss", host, path, early)
 }
 
 func (c *Client) DialStream(ctx context.Context, address string) (transport.StreamConn, error) {
@@ -268,7 +289,7 @@ func (c *Client) DialTransport(ctx context.Context) (net.Conn, error) {
 		}
 		setup, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		raw, err := streamtransport.Dial(setup, c.dialer, net.JoinHostPort(c.endpoint.Host, strconv.Itoa(c.endpoint.Port)), c.shadowTLS, c.rootCAs)
+		raw, err := c.dialPhysical(setup, c.dialer, net.JoinHostPort(c.endpoint.Host, strconv.Itoa(c.endpoint.Port)))
 		if err != nil {
 			return nil, err
 		}
@@ -377,7 +398,7 @@ func (c *Client) DialSecure(ctx context.Context) (net.Conn, error) {
 	}
 	setup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	raw, err := streamtransport.Dial(setup, c.dialer, net.JoinHostPort(c.endpoint.Host, strconv.Itoa(c.endpoint.Port)), c.shadowTLS, c.rootCAs)
+	raw, err := c.dialPhysical(setup, c.dialer, net.JoinHostPort(c.endpoint.Host, strconv.Itoa(c.endpoint.Port)))
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,6 @@
+[
+  {"name":"raw-4mib","parts":[{"text":"{}//","repeat":1},{"text":"x","repeat":4194300}],"shape":"object","count":1},
+  {"name":"raw-4mib-plus-one","parts":[{"text":"{}//","repeat":1},{"text":"x","repeat":4194301}],"error":"source_limit_exceeded"},
+  {"name":"array-257","parts":[{"text":"[","repeat":1},{"text":"{},","repeat":257},{"text":"]","repeat":1}],"error":"source_limit_exceeded"},
+  {"name":"object-with-65-effective-levels","parts":[{"text":"{\"a\":","repeat":1},{"text":"[","repeat":63},{"text":"0","repeat":1},{"text":"]","repeat":63},{"text":"}","repeat":1}],"error":"source_limit_exceeded"}
+]

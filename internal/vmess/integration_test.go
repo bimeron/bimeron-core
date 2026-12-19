@@ -28,6 +28,7 @@ import (
 	"bimeron/internal/accesskey"
 	"bimeron/internal/testutil"
 	"bimeron/internal/vless"
+	"bimeron/internal/xrayjson"
 	"golang.getoutline.org/sdk/transport"
 )
 
@@ -285,7 +286,24 @@ func testXrayStreams(t *testing.T, protocol string) {
 							Close() error
 						}
 						if protocol == "vless" {
-							c, err := vless.New(p, net.Dialer{})
+							var c *vless.Client
+							var err error
+							if os.Getenv("BIMERON_TEST_NATIVE_BROKER") == "1" {
+								if p.ShadowTLS != nil || p.VLESS.ALPN == "h3" {
+									t.Skip("outside native broker prototype")
+								}
+								peer, closePeer, brokerErr := xrayjson.ServeIPC(t.Context(), (&net.Dialer{}).DialContext)
+								if brokerErr != nil {
+									t.Fatal(brokerErr)
+								}
+								defer closePeer()
+								c, err = vless.NewBrokered(p, peer.DialContext)
+								if err != nil {
+									t.Fatal(err)
+								}
+							} else {
+								c, err = vless.New(p, net.Dialer{})
+							}
 							if err != nil {
 								t.Fatal(err)
 							}

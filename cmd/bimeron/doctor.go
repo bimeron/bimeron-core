@@ -88,6 +88,9 @@ func gatherDiagnostics(ctx context.Context, call func(context.Context, control.R
 		hello, buildErr := request("hello")
 		if buildErr == nil && hello.Instance == instance {
 			r.Core = hello.Core
+			if hello.Diagnostics != nil && hello.Diagnostics.Version == 1 {
+				r.Checks = append(r.Checks, diagnosticCheck{Name: "windows_vpn_diagnostics", Result: "available"})
+			}
 		}
 		stats, e := request("stats")
 		if e == nil && stats.Instance == instance {

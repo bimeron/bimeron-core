@@ -350,3 +350,77 @@ func TestWindowsUpdateRestorationObservationSource(t *testing.T) {
 		t.Fatal("actual restore callback not found")
 	}
 }
+
+func TestManagedServiceExecutableReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, sourceObservation string
+		rollback, sealFailure   bool
+	}{
+		{name: "success"},
+		{name: "target seal failure", sealFailure: true},
+		{name: "verified source rollback", rollback: true},
+		{name: "source unready", rollback: true, sourceObservation: "unready"},
+		{name: "source wrong image", rollback: true, sourceObservation: "wrong image"},
+		{name: "source seal failure", rollback: true, sealFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "core")
+			staged, backup := target+".new", target+".old"
+			for path, body := range map[string]string{target: "SOURCE", staged: "TARGET"} {
+				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seals, observations := 0, 0
+			receipt := &managedServiceUpdateReceipt{readyAndSeal: func(rolledBack bool) error {
+				observations++
+				if rolledBack != tc.rollback {
+					t.Fatalf("wrong outcome: rollback=%t", rolledBack)
+				}
+				preimage, err := os.ReadFile(backup)
+				if err != nil || string(preimage) != "SOURCE" {
+					t.Fatalf("preimage missing before terminal receipt: %q %v", preimage, err)
+				}
+				current, err := os.ReadFile(target)
+				want := "TARGET"
+				if rolledBack {
+					want = "SOURCE"
+				}
+				if err != nil || string(current) != want {
+					t.Fatalf("unexpected installed image %q: %v", current, err)
+				}
+				if tc.sourceObservation != "" {
+					return errors.New(tc.sourceObservation)
+				}
+				if tc.sealFailure {
+					return errors.New("receipt flush failed")
+				}
+				seals++
+				return nil
+			}}
+			starts := 0
+			err := replaceServiceExecutableWithReceipt(target, staged, backup, func() error {
+				starts++
+				if tc.rollback {
+					return errors.New("target unready")
+				}
+				return nil
+			}, func() error { return nil }, receipt)
+			unknown := tc.sealFailure || tc.sourceObservation != ""
+			if errors.Is(err, errManagedUpdateReconcile) != unknown || errors.Is(err, errUpdateRolledBack) || (err != nil) != (tc.rollback || unknown) {
+				t.Fatalf("unexpected update outcome: %v", err)
+			}
+			if starts != 1 || observations != 1 || (seals == 1) == unknown {
+				t.Fatalf("unexpected starts=%d observations=%d seals=%d", starts, observations, seals)
+			}
+			if _, err := os.Stat(backup); (err == nil) != unknown {
+				t.Fatalf("unexpected backup state: %v", err)
+			}
+			if tc.rollback {
+				if data, err := os.ReadFile(staged); err != nil || string(data) != "TARGET" {
+					t.Fatalf("failed target evidence lost: %q %v", data, err)
+				}
+			}
+		})
+	}
+}

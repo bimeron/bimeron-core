@@ -127,13 +127,17 @@ func staleTunnelRow(row *windows.MibIfRow2, name string) bool {
 // nil when no interface holds name and an error when another interface does.
 // The caller holds the session lock.
 func ReclaimStaleTunnel(name string) (*windows.GUID, error) {
+	return reclaimStaleTunnel(name, windows.GUID{})
+}
+
+func reclaimStaleTunnel(name string, keep windows.GUID) (*windows.GUID, error) {
 	var table *windows.MibIfTable2
 	if err := windows.GetIfTable2Ex(windows.MibIfTableNormalWithoutStatistics, &table); err != nil {
 		return nil, err
 	}
 	defer windows.FreeMibTable(unsafe.Pointer(table))
 	for _, row := range unsafe.Slice(&table.Table[0], table.NumEntries) {
-		if !strings.EqualFold(windows.UTF16ToString(row.Alias[:]), name) {
+		if row.InterfaceGuid == keep || !strings.EqualFold(windows.UTF16ToString(row.Alias[:]), name) {
 			continue
 		}
 		t, err := describeTunnel(&row)

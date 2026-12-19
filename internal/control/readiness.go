@@ -63,6 +63,9 @@ func (s *Server) readinessConnection(ctx context.Context, c net.Conn) {
 	if r.RecoveryIdentity != nil {
 		return
 	}
+	if r.SOCKSAuth != nil || r.SOCKSAuthStartV1 != nil {
+		return
+	}
 	if r.Command == "finalize_restore" {
 		if s.FinalizeRestore == nil || s.PeerProcess == nil || !strictForegroundJSON(raw) || !strictRestoreKeys(raw, "version", "id", "command", "operation_id", "instance", "residual_profile", "residual_generation", "target_sha256") || r.Version != Version || r.Instance != s.instance || !restoreID(r.Operation) || len(r.ID) == 0 || len(r.ID) > 64 {
 			return
