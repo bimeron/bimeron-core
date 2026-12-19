@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,15 +19,18 @@ import (
 // itself discard an answer that arrives afterwards and return an error.
 var promptTimeout = 60 * time.Second
 
+var ErrClientUpdateRequired = errors.New("ssh_client_update_required")
+
 type attempt struct {
-	mu        sync.Mutex
-	parent    context.Context
-	ctx       context.Context
-	cancel    context.CancelFunc
-	timer     *time.Timer
-	remaining time.Duration
-	started   time.Time
-	rounds    int
+	clientUpdate atomic.Bool
+	mu           sync.Mutex
+	parent       context.Context
+	ctx          context.Context
+	cancel       context.CancelFunc
+	timer        *time.Timer
+	remaining    time.Duration
+	started      time.Time
+	rounds       int
 	// expired records that the network budget ran out; aborted records that
 	// local interaction failed. Both cancel ctx but classify differently.
 	expired, aborted bool
@@ -101,6 +105,9 @@ func (a *attempt) prompt(p Prompt) Prompt {
 		answers, err := p(ctx, c)
 		cancel()
 		if err != nil {
+			if errors.Is(err, ErrClientUpdateRequired) {
+				a.clientUpdate.Store(true)
+			}
 			a.abort()
 			if errors.Is(err, ErrHostKeyDeclined) {
 				return nil, ErrHostKeyDeclined

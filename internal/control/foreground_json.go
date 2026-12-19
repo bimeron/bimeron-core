@@ -31,6 +31,12 @@ func strictForegroundJSON(line []byte) bool {
 		if d.Decode(&value) != nil {
 			return false
 		}
+		if name == "ssh_operation" {
+			var owner string
+			if json.Unmarshal(value, &owner) != nil || !restoreID(owner) {
+				return false
+			}
+		}
 	}
 	if token, err = d.Token(); err != nil || token != json.Delim('}') {
 		return false

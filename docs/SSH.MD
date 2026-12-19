@@ -186,11 +186,19 @@ The GUI is a separate project. It stores the selected identity and
 sends the existing `start` request with the absolute `.conf` path. The core
 keeps the selected key material in memory only while needed.
 
+For interactive SSH, require numeric `capabilities.sshOperation = 1`.
+Generate a fresh random 128-bit secret per start or resume attempt. Send its
+32 lowercase hexadecimal characters as `ssh_operation` on `start` or
+`resume_update` and on every corresponding poll and reply. Keep it in memory
+and exclude it from logs. Without the capability, ordinary operations remain
+available. A prompt on the new daemon without a secret fails with
+`ssh_client_update_required`. Never retry through unscoped authentication.
+
 Control protocol version 1 adds two commands. During SSH connection setup,
 the GUI polls `auth_pending` on the same protected local pipe/socket:
 
 ```json
-{"version":1,"command":"auth_pending"}
+{"version":1,"command":"auth_pending","ssh_operation":"00000000000000000000000000000001"}
 ```
 
 When input is needed, the response has an `auth` object:
@@ -221,7 +229,7 @@ the server sent it; at most eight prompts are accepted. The GUI sends
 one answer for each prompt:
 
 ```json
-{"version":1,"command":"auth_reply","challenge_id":"0123456789abcdef0123456789abcdef","answers":["user input"]}
+{"version":1,"command":"auth_reply","ssh_operation":"00000000000000000000000000000001","challenge_id":"0123456789abcdef0123456789abcdef","answers":["user input"]}
 ```
 
 The challenge ID is random and usable once. A missing, expired, or wrong ID
@@ -233,8 +241,8 @@ in the GUI either. `stop` cancels a pending challenge. An unanswered challenge
 expires after two minutes. The GUI should continue polling while connecting
 and close its prompt if the session stops or fails.
 
-An older core returns `unknown_command` for `auth_pending`; in that case the
-GUI must not assume interactive SSH authentication is available. A GUI without
+A core without the capability may still recognize the older unscoped
+commands. Disable interactive authentication on that core. A GUI without
 these commands can still connect with an unencrypted selected key.
 
 ## Limits
