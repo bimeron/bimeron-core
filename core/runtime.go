@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -141,6 +142,7 @@ func (b *vpnBackend) Open(ctx context.Context, c SessionConfig, report func(stri
 	if err != nil {
 		return nil, err
 	}
+	c.automaticReachability = runtime.GOOS == "windows" || runtime.GOOS == "linux"
 	h, tcp, udp, closeTransport, err := prepareVPN(ctx, setupCtx, c, path, report, b.metadata)
 	if err != nil {
 		return nil, err
@@ -179,7 +181,7 @@ func CheckProfileDoH(ctx context.Context, c SessionConfig, prompt sshtunnel.Prom
 	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
 	path := networkPath{dialer: net.Dialer{Timeout: 15 * time.Second}, sshPrompt: prompt}
-	h, _, _, closeTransport, err := prepareVPN(ctx, ctx, c, path, func(string, string) {}, vpn.NewDNSMetadata())
+	h, _, _, closeTransport, err := prepareVPNTransport(ctx, ctx, c, path, func(string, string) {}, vpn.NewDNSMetadata(), true)
 	if closeTransport != nil {
 		defer closeTransport()
 	}
@@ -190,6 +192,10 @@ func CheckProfileDoH(ctx context.Context, c SessionConfig, prompt sshtunnel.Prom
 }
 
 func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata) (_ *vpn.Handler, _ transport.StreamDialer, _ transport.PacketListener, _ func() error, result error) {
+	return prepareVPNTransport(lifetime, ctx, c, path, report, metadata, false)
+}
+
+func prepareVPNTransport(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata, diagnostic bool) (_ *vpn.Handler, _ transport.StreamDialer, _ transport.PacketListener, _ func() error, result error) {
 	if c.portalAttempt != nil {
 		suspect := c.portalAttempt(path.identity)
 		var attempt *captiveportal.Attempt
@@ -201,7 +207,7 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 		}()
 	}
 	if c.xrayConfig != nil {
-		return prepareXrayVPN(lifetime, ctx, c, path, report, metadata)
+		return prepareXrayVPN(lifetime, ctx, c, path, report, metadata, diagnostic)
 	}
 	report("key_resolve", "Resolving access key through outbound interface")
 	p, outbound, endpoints, err := resolveOnPath(ctx, c, path)
@@ -304,31 +310,33 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 	} else {
 		doh = vpn.NewDoHResolver(tcp, c.doh, c.DisableIPv6, nil)
 	}
-	check := func() error { _, err := vpn.Check(ctx, tcp, udp, c.DNS); return err }
-	switch {
-	case doh != nil:
-		report("transport_check", "Checking DoH through the VPN upstream")
-		check = func() error { return doh.Check(ctx) }
-	case p.Type == "wireguard":
-		// The handshake already proved the peer. A public HTTPS target may be
-		// outside AllowedIPs and blocked by AllowedIPsMode, so only DNS,
-		// which every session needs, is checked.
-		report("transport_check", "Checking DNS through the WireGuard scope")
-		check = func() error { return vpn.CheckDNS(ctx, tcp, udp, c.DNS) }
-	case p.TCPOnly():
-		report("transport_check", "Checking TCP/TLS and DNS over TCP-only upstream")
-	default:
-		report("transport_check", "Checking TCP/TLS and UDP/DNS")
-	}
-	if err := check(); err != nil {
-		doh.Close()
-		if closeTransport != nil {
-			_ = closeTransport()
+	if diagnostic {
+		check := func() error { _, err := vpn.Check(ctx, tcp, udp, c.DNS); return err }
+		switch {
+		case doh != nil:
+			report("transport_check", "Checking DoH through the VPN upstream")
+			check = func() error { return doh.Check(ctx) }
+		case p.Type == "wireguard":
+			// The handshake already proved the peer. A public HTTPS target may be
+			// outside AllowedIPs and blocked by AllowedIPsMode, so only DNS,
+			// which every session needs, is checked.
+			report("transport_check", "Checking DNS through the WireGuard scope")
+			check = func() error { return vpn.CheckDNS(ctx, tcp, udp, c.DNS) }
+		case p.TCPOnly():
+			report("transport_check", "Checking TCP/TLS and DNS over TCP-only upstream")
+		default:
+			report("transport_check", "Checking TCP/TLS and UDP/DNS")
 		}
-		if doh != nil {
-			return nil, nil, nil, nil, fault("doh_check_failed", true)
+		if err := check(); err != nil {
+			doh.Close()
+			if closeTransport != nil {
+				_ = closeTransport()
+			}
+			if doh != nil {
+				return nil, nil, nil, nil, fault("doh_check_failed", true)
+			}
+			return nil, nil, nil, nil, fault("transport_check_failed", true)
 		}
-		return nil, nil, nil, nil, fault("transport_check_failed", true)
 	}
 	if c.endpointChanged != nil {
 		echoEndpoints := endpoints
@@ -364,6 +372,10 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 		c.endpointChanged(endpoints)
 	}
 	h := directHandler(lifetime, c, path, report, metadata)
+	h.ProxyPath = func(netip.Addr) bool { return true }
+	if wg, ok := tcp.(*wireguard.Client); ok {
+		h.ProxyPath = wg.UsesTunnel
+	}
 	h.TCP = tcp
 	h.UDP = udp
 	h.DoH = doh
@@ -473,16 +485,38 @@ func (s *vpnSession) Wait(ctx context.Context) error {
 			return err
 		},
 	}
+	generation, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var reach reachabilityWindow
+	if s.cfg.automaticReachability {
+		monitor.probe = nil
+		if peer, ok := s.tcp.(interface{ Probe(context.Context) error }); ok {
+			monitor.probe = peer.Probe
+		}
+		s.router.mu.RLock()
+		h := s.router.current
+		s.router.mu.RUnlock()
+		reach = newReachabilityWindow(s.cfg, h)
+		defer reach.publish("")
+	}
 	for {
 		select {
+		case success := <-reach.result:
+			reach.finish(time.Now(), success)
+			continue
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-workerDone:
 			return fault("xray_worker_exited", true)
 		case <-ticker.C:
 		}
-		if err := monitor.step(ctx, time.Now()); err != nil {
+		now := time.Now()
+		due := now.Sub(monitor.lastProbe) >= 30*time.Second
+		if err := monitor.step(ctx, now); err != nil {
 			return err
+		}
+		if due && s.cfg.automaticReachability {
+			reach.step(generation, now)
 		}
 	}
 }
@@ -527,6 +561,9 @@ func (m *healthMonitor) step(ctx context.Context, now time.Time) error {
 		return nil
 	}
 	m.lastProbe = now
+	if m.probe == nil {
+		return nil
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	err = m.probe(probeCtx)
 	cancel()

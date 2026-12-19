@@ -1,17 +1,19 @@
 package wireguard
 
 import (
-	"bimeron/internal/vpn"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
+	"bimeron/internal/dnsconfig"
+	"bimeron/internal/vpn"
 	"bimeron/internal/wgconf"
 	"golang.getoutline.org/sdk/transport"
 )
@@ -53,22 +55,24 @@ type Options struct {
 // Close ends every socket and stream the generation opened, including
 // direct ones outside the tunnel.
 type Client struct {
-	DoH       *vpn.DoHResolver
-	tunnel    tunnel
-	bind      *Bind
-	outbound  net.Dialer
-	control   func(network, address string, c syscall.RawConn) error // for the device bind
-	endpoint  netip.AddrPort
-	fixedPort bool
-	allowed   []netip.Prefix
-	families  [2]bool // local tunnel address families: [IPv4, IPv6]
-	mode      string
-	guardV6   bool
-	dns       []netip.AddrPort
-	closed    chan struct{}
-	once      sync.Once
-	mu        sync.Mutex
-	owned     map[io.Closer]struct{}
+	DoH              *vpn.DoHResolver
+	probeDoH         *vpn.DoHResolver
+	probeDisableIPv6 bool
+	tunnel           tunnel
+	bind             *Bind
+	outbound         net.Dialer
+	control          func(network, address string, c syscall.RawConn) error // for the device bind
+	endpoint         netip.AddrPort
+	fixedPort        bool
+	allowed          []netip.Prefix
+	families         [2]bool // local tunnel address families: [IPv4, IPv6]
+	mode             string
+	guardV6          bool
+	dns              []netip.AddrPort
+	closed           chan struct{}
+	once             sync.Once
+	mu               sync.Mutex
+	owned            map[io.Closer]struct{}
 }
 
 var _ transport.StreamDialer = (*Client)(nil)
@@ -126,7 +130,7 @@ func newWithEngine(o Options, start engine) (*Client, error) {
 		control:   listenControl(o.Outbound),
 		endpoint:  endpoint,
 		fixedPort: c.ListenPort != 0,
-		allowed:   allowed,
+		allowed:   slices.Clone(allowed),
 		mode:      mode,
 		guardV6:   wgconf.Summarize(allowed).Coverage == wgconf.CoverageIPv4Only,
 		closed:    make(chan struct{}),
@@ -185,6 +189,9 @@ func (c *Client) Endpoint() netip.AddrPort { return c.endpoint }
 // ExclusivePort reports a fixed ListenPort: a replacement generation can
 // open its socket only after this one is closed.
 func (c *Client) ExclusivePort() bool { return c.fixedPort }
+
+// UsesTunnel reports the final route for a literal flow destination.
+func (c *Client) UsesTunnel(ip netip.Addr) bool { return c.scope(ip) == viaTunnel }
 
 // scope decides where traffic that Bimeron's policy sent to the upstream
 // goes. Bimeron block and direct rules were already applied by the caller.
@@ -283,6 +290,7 @@ func (c *Client) disown(r io.Closer) {
 // Close stops the device and closes every socket and stream it opened.
 func (c *Client) Close() error {
 	c.DoH.Close()
+	c.probeDoH.Close()
 	c.once.Do(func() {
 		c.mu.Lock()
 		close(c.closed)
@@ -320,10 +328,14 @@ func (t *ownedTCP) Close() error {
 // DialStream connects to an IP or name. Names are resolved through the
 // configured resolvers, routed by scope; usable answers are tried in order.
 func (c *Client) DialStream(ctx context.Context, address string) (transport.StreamConn, error) {
+	return c.dialStream(ctx, address, false)
+}
+
+func (c *Client) dialStream(ctx context.Context, address string, probe bool) (transport.StreamConn, error) {
 	if c.isClosed() {
 		return nil, ErrClosed
 	}
-	candidates, err := c.resolve(ctx, address)
+	candidates, err := c.resolve(ctx, address, probe)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +348,16 @@ func (c *Client) DialStream(ctx context.Context, address string) (transport.Stre
 			budget = time.Until(deadline) / time.Duration(len(candidates)-i)
 		}
 		attempt, cancel := context.WithTimeout(ctx, budget)
-		stream, err := c.dialOne(attempt, to)
+		var stream transport.StreamConn
+		if probe {
+			if ctx.Err() != nil {
+				cancel()
+				return nil, ErrBlocked
+			}
+			stream, err = c.dialTunnel(attempt, to)
+		} else {
+			stream, err = c.dialOne(attempt, to)
+		}
 		cancel()
 		if err == nil {
 			return stream, nil
@@ -387,6 +408,10 @@ func (c *Client) dialOne(ctx context.Context, to netip.AddrPort) (transport.Stre
 		}
 		return owned, nil
 	}
+	return c.dialTunnel(ctx, to)
+}
+
+func (c *Client) dialTunnel(ctx context.Context, to netip.AddrPort) (transport.StreamConn, error) {
 	if !c.families[boolIndex(to.Addr().Is6())] {
 		// The tunnel has no address of this family.
 		return nil, errTunnel
@@ -406,9 +431,47 @@ func (c *Client) dialOne(ctx context.Context, to netip.AddrPort) (transport.Stre
 	return stream, nil
 }
 
+// ConfigureDoH initializes the ordinary and monitor pools before publishing this generation.
+func (c *Client) ConfigureDoH(endpoints []dnsconfig.DoHEndpoint, disableIPv6 bool) {
+	c.probeDisableIPv6 = disableIPv6
+	c.DoH = vpn.NewDoHResolver(c.DNSDialer(), endpoints, disableIPv6, nil)
+	c.probeDoH = vpn.NewDoHResolver(probeBootstrap{c}, endpoints, disableIPv6, nil)
+}
+
+func (c *Client) probeAllows(ip netip.Addr) bool {
+	if !ip.IsValid() || ip.Zone() != "" || (ip.Is6() && c.probeDisableIPv6) || !c.families[boolIndex(ip.Is6())] {
+		return false
+	}
+	for _, prefix := range c.allowed {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+type probeBootstrap struct{ client *Client }
+
+func (d probeBootstrap) DialStream(ctx context.Context, address string) (transport.StreamConn, error) {
+	to, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return nil, ErrBlocked
+	}
+	ip := to.Addr().Unmap()
+	if !d.client.probeAllows(ip) || ctx.Err() != nil || d.client.isClosed() {
+		return nil, ErrBlocked
+	}
+	return d.client.dialTunnel(ctx, netip.AddrPortFrom(ip, to.Port()))
+}
+
+// DialProbeStream resolves and connects only within this generation's peer prefixes.
+func (c *Client) DialProbeStream(ctx context.Context, address string) (transport.StreamConn, error) {
+	return c.dialStream(ctx, address, true)
+}
+
 // resolve returns the destinations to try: the IP itself, or the answers
 // for a name that the scope permits and the tunnel can reach, IPv4 first.
-func (c *Client) resolve(ctx context.Context, address string) ([]netip.AddrPort, error) {
+func (c *Client) resolve(ctx context.Context, address string, probe bool) ([]netip.AddrPort, error) {
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
@@ -418,15 +481,24 @@ func (c *Client) resolve(ctx context.Context, address string) ([]netip.AddrPort,
 		return nil, errors.New("invalid port")
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
+		if probe && !c.probeAllows(ip.Unmap()) {
+			return nil, ErrBlocked
+		}
 		return []netip.AddrPort{netip.AddrPortFrom(ip.Unmap(), uint16(port))}, nil
 	}
-	ips, err := c.lookup(ctx, host)
+	ips, err := c.lookup(ctx, host, probe)
+	if probe && err != nil {
+		return nil, ErrBlocked
+	}
 	if err != nil {
 		return nil, err
 	}
 	var v4, v6 []netip.AddrPort
 	for _, ip := range ips {
 		ip = ip.Unmap()
+		if probe && !c.probeAllows(ip) {
+			continue
+		}
 		switch c.scope(ip) {
 		case blocked:
 			continue

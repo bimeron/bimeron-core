@@ -1,5 +1,15 @@
 {
   "codes": {
+    "external_probe_invalid": {
+      "kind": "config",
+      "en": "Invalid external probe address.",
+      "ru": "Недопустимый адрес внешней пробы."
+    },
+    "external_probe_unsupported_mode": {
+      "kind": "config",
+      "en": "External probes require packet VPN mode on Windows or Linux.",
+      "ru": "Внешние пробы требуют пакетного режима VPN в Windows или Linux."
+    },
     "doh_bootstrap_required": {
       "kind": "config",
       "en": "DoH requires DoHBootstrap",

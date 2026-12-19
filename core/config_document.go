@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"bimeron/internal/config"
 	"bimeron/internal/problem"
 	"bimeron/internal/routing"
 )
@@ -605,7 +606,19 @@ func (d *ConfigDocument) DeleteRule(index int) error {
 // SetSectionField patches a single non-Rule section without runtime validation.
 // Duplicate sections or keys in the target section are ambiguous and refused.
 func (d *ConfigDocument) SetSectionField(section, key, value string) error {
+	if section == "Interface" && key == "ExternalProbe" {
+		return d.SetExternalProbe(&value)
+	}
 	return d.changeSectionField(section, key, &value, false)
+}
+
+func (d *ConfigDocument) SetExternalProbe(value *string) error {
+	if value != nil {
+		if _, err := config.ParseExternalProbe(*value); err != nil {
+			return err
+		}
+	}
+	return d.changeSectionField("Interface", "ExternalProbe", value, true)
 }
 
 func (d *ConfigDocument) SetDoH(endpoints, bootstrap *string) error {
@@ -785,6 +798,9 @@ func (d *ConfigDocument) FieldsJSON() (string, error) {
 			return "", problem.New("syntax_invalid", "malformed section field").In(section)
 		}
 		id := section + "/" + key
+		if section == "Interface" && key == "ExternalProbe" {
+			id = "Interface.ExternalProbe"
+		}
 		if _, exists := fields[id]; exists {
 			return "", problem.New("option_duplicate", "duplicate section field").In(section).At(key)
 		}
@@ -794,6 +810,11 @@ func (d *ConfigDocument) FieldsJSON() (string, error) {
 				return "", problem.New("syntax_invalid", "invalid quoted section field").In(section).At(key)
 			}
 			value = decoded
+		}
+		if id == "Interface.ExternalProbe" {
+			if _, err := config.ParseExternalProbe(value); err != nil {
+				return "", err
+			}
 		}
 		fields[id] = value
 	}
