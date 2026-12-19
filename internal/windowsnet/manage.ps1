@@ -1,6 +1,70 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $ownerPrefix = 'BimeronCore:'
+$journalName = 'BimeronCoreDnsOperation'
+function Get-DnsKey($adapter) {
+    $guid = ([guid]$adapter.InterfaceGuid).ToString('B')
+    "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid"
+}
+function Test-DnsJournal {
+    $pending = $false
+    foreach ($adapter in @(Get-NetAdapter -IncludeHidden)) {
+        if ($null -eq $adapter) { continue }
+        $key = Get-DnsKey $adapter
+        if (!(Test-Path -LiteralPath $key)) { continue }
+        $journal = (Get-ItemProperty -LiteralPath $key).$journalName
+        if ($null -eq $journal) { continue }
+        $pending = $true
+        if ($taskConfig.action -ne 'inspect') { return $true }
+        try { $operation = $journal | ConvertFrom-Json } catch { continue }
+        if ($operation.phase -ceq 'intent') { throw 'dns_restore_unconfirmed' }
+    }
+    return $pending
+}
+function Set-OwnedDns($adapter) {
+    $key = Get-DnsKey $adapter
+    $state = Get-ItemProperty -LiteralPath $key
+    if ($null -ne $state.$journalName) {
+        if (($state.$journalName | ConvertFrom-Json).phase -ceq 'intent') { throw 'dns_restore_unconfirmed' }
+        throw 'DNS journal conflict: previous operation requires recovery.'
+    }
+    $dns = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4
+    $operation = @{tag=$taskConfig.tag; guid=[string]$adapter.InterfaceGuid; index=$adapter.ifIndex;
+        before=[string]$state.NameServer; applied='198.18.0.2'; phase='intent'}
+    New-ItemProperty -LiteralPath $key -Name $journalName -PropertyType String -Value ($operation | ConvertTo-Json -Compress) | Out-Null
+    try {
+        Set-DnsClientServerAddress -InputObject $dns -ServerAddresses $operation.applied
+        $operation.phase = 'confirmed'
+        Set-ItemProperty -LiteralPath $key -Name $journalName -Value ($operation | ConvertTo-Json -Compress)
+    } catch { throw 'dns_restore_unconfirmed' }
+}
+function Restore-OwnedDns($tag) {
+    $unconfirmed = $false
+    foreach ($candidate in @(Get-NetAdapter -IncludeHidden)) {
+        if ($tag -and $taskConfig.adapterGuid -and [guid]$candidate.InterfaceGuid -ne [guid]$taskConfig.adapterGuid) { continue }
+        $key = Get-DnsKey $candidate
+        if (!(Test-Path -LiteralPath $key)) { continue }
+        $state = Get-ItemProperty -LiteralPath $key
+        if ($null -eq $state.$journalName) { continue }
+        $op = $state.$journalName | ConvertFrom-Json
+        if ($tag -and $op.tag -cne $tag) { continue }
+        if ($op.phase -ceq 'intent') {
+            $unconfirmed = $true
+            continue
+        }
+        if ($op.phase -cne 'confirmed') { throw 'DNS journal conflict: setup intent was never confirmed. DNS preserved.' }
+        if ([guid]$op.guid -ne [guid]$candidate.InterfaceGuid -or $op.index -ne $candidate.ifIndex -or
+            ($tag -and $taskConfig.index -and $taskConfig.index -ne $candidate.ifIndex)) { throw 'Tunnel adapter identity changed.' }
+        $current = [string]$state.NameServer
+        if ($current -eq $op.applied -and $current -ne $op.before) {
+            $dns = Get-DnsClientServerAddress -InterfaceIndex $candidate.ifIndex -AddressFamily IPv4
+            if ($op.before) { Set-DnsClientServerAddress -InputObject $dns -ServerAddresses ($op.before.Trim() -split '[,;\s]+') }
+            else { Set-DnsClientServerAddress -InputObject $dns -ResetServerAddresses }
+        }
+        Remove-ItemProperty -LiteralPath $key -Name $journalName
+    }
+    if ($unconfirmed) { throw 'dns_restore_unconfirmed' }
+}
 function Remove-OwnedDns($tag) {
     $rules = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -eq $tag })
     foreach ($rule in $rules) { Remove-DnsClientNrptRule -Name $rule.Name -Force -ErrorAction Stop }
@@ -17,7 +81,12 @@ function Rename-OwnedAdapter {
     }
 }
 switch ($taskConfig.action) {
+ 'pending' {
+    $rules = @(Get-DnsClientNrptRule | Where-Object { $_.Comment -and ($_.Comment.StartsWith($ownerPrefix) -or $_.Comment -match '^BimeronIKEv2DNS:[a-f0-9]{32}$') })
+    if ($rules.Count -or (Test-DnsJournal)) { 'pending' } else { 'clear' }
+ }
  'inspect' {
+    if (Test-DnsJournal) { throw 'DNS journal requires recovery. Run bimeron recover.' }
     # Recover stale Bimeron DNS policy before checking for conflicting policies.
     try {
       $rules = @(Get-DnsClientNrptRule)
@@ -47,13 +116,15 @@ switch ($taskConfig.action) {
     if ($adapter.Count -ne 1 -or $adapter[0].Name -cne $taskConfig.name -or [int]$adapter[0].ifIndex -ne [int]$taskConfig.index) { throw 'Tunnel adapter identity changed.' }
     if ($taskConfig.adapterGuid -and [guid]$adapter[0].InterfaceGuid -ne [guid]$taskConfig.adapterGuid) { throw 'Tunnel adapter identity changed.' }
     $index = [int]$adapter[0].ifIndex
+    $dnsConfirmed = $false
     try {
       $clock = [Diagnostics.Stopwatch]::StartNew()
       Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Disabled -NlMtuBytes $taskConfig.mtu -AutomaticMetric Disabled -InterfaceMetric 1 | Out-Null
       Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv6 -NlMtuBytes $taskConfig.mtu -AutomaticMetric Disabled -InterfaceMetric 1 | Out-Null
       $interfaceMs = $clock.ElapsedMilliseconds
       Set-DnsClient -InterfaceIndex $index -RegisterThisConnectionsAddress $false | Out-Null
-      Set-DnsClientServerAddress -InterfaceIndex $index -ServerAddresses '198.18.0.2' | Out-Null
+      Set-OwnedDns $adapter[0]
+      $dnsConfirmed = $true
       $dnsMs = $clock.ElapsedMilliseconds - $interfaceMs
       Add-DnsClientNrptRule -Namespace '.' -NameServers '198.18.0.2' -Comment $taskConfig.tag | Out-Null
       # The effective view can lag behind a successful local rule installation.
@@ -70,7 +141,10 @@ switch ($taskConfig.action) {
       @{index=$index;interfaceMs=$interfaceMs;dnsMs=$dnsMs;nrptMs=$nrptMs;cacheMs=($clock.ElapsedMilliseconds - $interfaceMs - $dnsMs - $nrptMs)} | ConvertTo-Json -Compress
     } catch {
       $failure = $_
-      Remove-OwnedDns $taskConfig.tag
+      try { Remove-OwnedDns $taskConfig.tag } catch {
+          if ($failure.Exception.Message -ceq 'dns_restore_unconfirmed') { throw $failure }
+          throw
+      } finally { if ($dnsConfirmed) { Restore-OwnedDns $taskConfig.tag } }
       throw $failure
     }
  }
@@ -79,23 +153,17 @@ switch ($taskConfig.action) {
     $failures = @()
     # Remove DNS first so no process keeps querying the soon-to-close tunnel.
     try { Remove-OwnedDns $taskConfig.tag } catch { $failures += $_ }
-    if ($taskConfig.adapterGuid) {
-      try {
-        $adapter = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { [guid]$_.InterfaceGuid -eq [guid]$taskConfig.adapterGuid })
-        if ($adapter.Count -gt 0) {
-          if ($adapter.Count -ne 1 -or [int]$adapter[0].ifIndex -ne [int]$taskConfig.index) { throw 'Tunnel adapter identity changed.' }
-          Set-DnsClientServerAddress -InterfaceIndex $taskConfig.index -ResetServerAddresses -ErrorAction Stop
-        }
-      } catch { $failures += $_ }
-    }
+    try { Restore-OwnedDns $taskConfig.tag } catch { $failures += $_ }
     try { Clear-DnsClientCache } catch { $failures += $_ }
-    if ($failures.Count -gt 0) { throw 'Could not restore all owned network settings. Run bimeron recover.' }
+    if ($failures.Exception.Message -ccontains 'dns_restore_unconfirmed') { throw 'dns_restore_unconfirmed' }
+    if ($failures.Count -gt 0) { throw "Could not restore all owned network settings. Run bimeron recover. $($failures -join ' ')" }
  }
  'recover' {
     # Only our explicitly tagged DNS rules; never touch other software's rules.
     $rules = @(Get-DnsClientNrptRule | Where-Object { $_.Comment -and $_.Comment.StartsWith($ownerPrefix) })
     foreach ($rule in $rules) { Remove-DnsClientNrptRule -Name $rule.Name -Force }
     Clear-DnsClientCache
+    Restore-OwnedDns $null
  }
  default { throw 'Unknown network operation.' }
 }

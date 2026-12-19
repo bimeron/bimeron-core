@@ -12,11 +12,7 @@ import (
 
 // RecoveryPending observes only Core-owned DNS markers and never mutates policy.
 func RecoveryPending(ctx context.Context) (bool, error) {
-	cmd, err := PowerShellCommand(ctx, `$ErrorActionPreference='Stop'; $rules=@(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -and ($_.Comment.StartsWith('BimeronCore:') -or $_.Comment -match '^BimeronIKEv2DNS:[a-f0-9]{32}$') }); if($rules.Count -gt 0){[Console]::Out.Write('pending')}else{[Console]::Out.Write('clear')}`)
-	if err != nil {
-		return false, err
-	}
-	out, err := cmd.Output()
+	out, err := run(ctx, Config{Action: "pending"})
 	if err != nil {
 		return false, err
 	}
