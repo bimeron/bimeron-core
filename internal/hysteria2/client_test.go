@@ -147,6 +147,7 @@ func TestDialStreamRejectionIsSanitized(t *testing.T) {
 
 type contextUpstream struct {
 	blockingUpstream
+	entered   chan struct{}
 	cancelled chan struct{}
 	err       error
 }
@@ -154,6 +155,12 @@ type contextUpstream struct {
 func (u *contextUpstream) TCPContext(ctx context.Context, _ string) (net.Conn, error) {
 	if u.err != nil {
 		return nil, u.err
+	}
+	if u.conn != nil {
+		return u.conn, nil
+	}
+	if u.entered != nil {
+		close(u.entered)
 	}
 	<-ctx.Done()
 	close(u.cancelled)
@@ -178,5 +185,59 @@ func TestDialStreamPassesContextToUpstream(t *testing.T) {
 	var failure *Failure
 	if !errors.As(err, &failure) || failure.Code != "hysteria2_dial_rejected" || strings.Contains(err.Error(), "synthetic-secret") {
 		t.Fatalf("rejection: %#v", err)
+	}
+}
+
+func TestDialStreamAfterExplicitCancellation(t *testing.T) {
+	upstream := &contextUpstream{entered: make(chan struct{}), cancelled: make(chan struct{})}
+	client := &Client{upstream: upstream}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.DialStream(ctx, "example.invalid:443")
+		result <- err
+	}()
+	select {
+	case <-upstream.entered:
+		cancel()
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream did not enter TCPContext")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled dial: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled dial did not return")
+	}
+
+	local, peer := net.Pipe()
+	defer local.Close()
+	defer peer.Close()
+	upstream.conn = local
+	next, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	conn, err := client.DialStream(next, "example.invalid:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := local.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	const payload = "after cancellation"
+	sent := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(peer, payload)
+		sent <- err
+	}()
+	buf := make([]byte, len(payload))
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != payload {
+		t.Fatalf("read %q, error %v", buf, err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
 	}
 }

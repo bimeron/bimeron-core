@@ -49,6 +49,54 @@ func TestWintunResetIdleModes(t *testing.T) {
 	}
 }
 
+func TestWintunResetConcurrentConfirmation(t *testing.T) {
+	ctx := testDeadline(t)
+	_, service := NewWindowsServiceEngine(Options{}, WintunFirstConnect)
+	original := &ownedWintun{}
+	service.adapter = original
+	service.Prepare(ctx, func(time.Duration, error) {})
+	_, token := service.AdapterStatus()
+	removed := make(chan *ownedWintun, 2)
+	release := make(chan struct{})
+	service.remove = func(a *ownedWintun) error {
+		removed <- a
+		<-release
+		return nil
+	}
+	first := make(chan error, 1)
+	go func() { first <- service.ResetAdapter(ctx, token) }()
+	select {
+	case a := <-removed:
+		if a != original {
+			t.Error("removed a different adapter")
+		}
+	case err := <-first:
+		t.Fatalf("first reset returned before removal: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	started := make(chan struct{})
+	second := make(chan error, 1)
+	go func() {
+		close(started)
+		second <- service.ResetAdapter(ctx, token)
+	}()
+	<-started
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; !errors.Is(err, ErrWintunAdapterChanged) {
+		t.Fatalf("second reset returned %v", err)
+	}
+	if len(removed) != 0 {
+		t.Fatal("second reset removed an adapter")
+	}
+	if state, token := service.AdapterStatus(); state != "absent" || token != "" {
+		t.Fatalf("final status = %s, token present = %t", state, token != "")
+	}
+}
+
 func TestWintunResetActiveConfirmationAndCleanup(t *testing.T) {
 	ctx := testDeadline(t)
 	engine, service := NewWindowsServiceEngine(Options{}, WintunPerConnect)

@@ -38,6 +38,30 @@ func TestPlatformCapabilities(t *testing.T) {
 	}
 }
 
+func TestKillSwitchExceptionsJSON(t *testing.T) {
+	data, err := json.Marshal(PlatformCapabilities())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	raw, present := fields["kill_switch_exceptions"]
+	if runtime.GOOS == "windows" {
+		var got []string
+		if err := json.Unmarshal(raw, &got); err != nil || !slices.Equal(got, []string{"loopback", "configured_direct_cidrs"}) {
+			t.Fatalf("unexpected kill switch exceptions: %s (%v)", raw, err)
+		}
+	} else if present {
+		t.Fatalf("unexpected kill switch exceptions on %s: %s", runtime.GOOS, raw)
+	}
+	var legacy Capabilities
+	if err := json.Unmarshal([]byte(`{"kill_switch":true}`), &legacy); err != nil || !legacy.KillSwitch || legacy.KillSwitchExceptions != nil {
+		t.Fatalf("unexpected legacy capabilities: %+v (%v)", legacy, err)
+	}
+}
+
 func TestExplicitAccessCapability(t *testing.T) {
 	b, err := json.Marshal(PlatformCapabilities())
 	if err != nil {

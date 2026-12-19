@@ -22,9 +22,7 @@ func subscriptionCommand(args []string) error {
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, worker, xrayjson.ChildCommand, args[0])
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+cmd.Dir)
+	cmd := xrayjson.NewChildCommand(ctx, worker, dir, args[0])
 	cleanup, err := xrayjson.RestrictProcess(cmd)
 	if err != nil {
 		return subscriptionError("worker_unavailable")
