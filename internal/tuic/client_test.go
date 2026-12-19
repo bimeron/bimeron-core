@@ -632,8 +632,11 @@ func TestAssociationRotationDrainsOriginalPeer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var frame [4]byte
-		if _, err := io.ReadFull(stream, frame[:]); err != nil || !bytes.Equal(frame[:], binary.BigEndian.AppendUint16([]byte{version, 3}, id)) {
+		// Read through FIN so the peer regains its sole stream credit.
+		deadline, _ := ctx.Deadline()
+		_ = stream.SetReadDeadline(deadline)
+		frame, err := io.ReadAll(io.LimitReader(stream, 5))
+		if err != nil || !bytes.Equal(frame, binary.BigEndian.AppendUint16([]byte{version, 3}, id)) {
 			t.Fatalf("Dissociate %x, %v; want ID %d", frame, err, id)
 		}
 	}
