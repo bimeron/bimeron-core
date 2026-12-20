@@ -87,7 +87,7 @@ The service must read the selected record without broadening access to other use
 `scripts/build-dist.go` enables the runner for Windows and Linux on amd64
 and arm64. Windows keeps the console subsystem for interactive commands,
 output and exit status. Only the restricted worker starts with
-`CREATE_NO_WINDOW` and inherited pipes. Verify launch under the installed
+`DETACHED_PROCESS` and inherited pipes. Verify launch under the installed
 Session 0 service token before release.
 
 Local validation builds use `-ldflags "-X bimeron/internal/xrayjson.nativePrototype=enabled"`.

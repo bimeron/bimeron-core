@@ -32,7 +32,7 @@ func isWorkerExecutable(file *os.File) bool {
 		return false
 	}
 	defer p.Close()
-	// RestrictProcess launches this console image with CREATE_NO_WINDOW.
+	// RestrictProcess launches this console image with DETACHED_PROCESS.
 	switch h := p.OptionalHeader.(type) {
 	case *pe.OptionalHeader32:
 		return h.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_CUI
