@@ -166,7 +166,7 @@ func interfaceLUID(index int) (uint64, error) {
 // the same transaction. Index 0 means the tunnel adapter does not exist yet:
 // the rule set is identical except that no tunnel interface is permitted, so a
 // run can be protected before its first adapter and re-armed once it exists.
-func Arm(index int, p *routing.Policy, disableIPv6, protectForwarded bool) (*Guard, error) {
+func Arm(index int, p *routing.Policy, disableIPv6, protectForwarded, strictInbound bool) (*Guard, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -190,7 +190,7 @@ func Arm(index int, p *routing.Policy, disableIPv6, protectForwarded bool) (*Gua
 		return nil, err
 	}
 	var g *Guard
-	err = s.Transaction(func() error { var e error; g, e = arm(s, luid, app, plan, protectForwarded); return e })
+	err = s.Transaction(func() error { var e error; g, e = arm(s, luid, app, plan, protectForwarded, strictInbound); return e })
 	if err != nil {
 		s.Close()
 		return nil, err
@@ -200,7 +200,7 @@ func Arm(index int, p *routing.Policy, disableIPv6, protectForwarded bool) (*Gua
 
 // arm builds the only rule set. A zero luid omits the tunnel interface permit;
 // no valid interface has LUID 0.
-func arm(s api, luid uint64, app string, plan []EgressRule, protectForwarded bool) (*Guard, error) {
+func arm(s api, luid uint64, app string, plan []EgressRule, protectForwarded, strictInbound bool) (*Guard, error) {
 	core, err := coreConditions(app)
 	if err != nil {
 		return nil, err
@@ -234,9 +234,41 @@ func arm(s api, luid uint64, app string, plan []EgressRule, protectForwarded boo
 		g.ids = append(g.ids, r.ID)
 		return nil
 	}
+	installErr := emitPacketRules(luid, core, plan, protectForwarded, strictInbound, add)
+	if installErr != nil {
+		// Remove only this failed attempt, preserving previous persistent filters.
+		for _, id := range g.ids {
+			_ = s.DeleteRule(id)
+		}
+		return nil, fmt.Errorf("kill switch installation failed: %w", installErr)
+	}
+	for _, r := range prior {
+		if err = s.DeleteRule(r.ID); err != nil {
+			// Keep the new deny rules installed; recover is required on cleanup error.
+			return nil, fmt.Errorf("kill switch replacement failed: %w", err)
+		}
+	}
+	return g, nil
+}
+
+func emitPacketRules(luid uint64, core []*wf.Match, plan []EgressRule, protectForwarded, strictInbound bool, add func(wf.LayerID, uint64, bool, ...*wf.Match) error) error {
 	match := func(f wf.FieldID, v any) *wf.Match { return &wf.Match{Field: f, Op: wf.MatchTypeEqual, Value: v} }
-	var installErr error
+	var installErr, err error
 	for _, layer := range []wf.LayerID{wf.LayerALEAuthConnectV4, wf.LayerALEAuthConnectV6, wf.LayerALEAuthRecvAcceptV4, wf.LayerALEAuthRecvAcceptV6} {
+		if strictInbound && (layer == wf.LayerALEAuthRecvAcceptV4 || layer == wf.LayerALEAuthRecvAcceptV6) {
+			if installErr = add(layer, 2, true, &wf.Match{Field: wf.FieldFlags, Op: wf.MatchTypeFlagsAllSet, Value: wf.ConditionFlagIsLoopback}); installErr != nil {
+				break
+			}
+			if luid != 0 {
+				if installErr = add(layer, 1, true, match(wf.FieldIPLocalInterface, luid)); installErr != nil {
+					break
+				}
+			}
+			if installErr = add(layer, 0, false); installErr != nil {
+				break
+			}
+			continue
+		}
 		if err = add(layer, ^uint64(0), true, core...); err != nil {
 			installErr = err
 			break
@@ -318,7 +350,11 @@ func arm(s api, luid uint64, app string, plan []EgressRule, protectForwarded boo
 			if rule.Prefix.Addr().Is6() {
 				incoming = wf.LayerALEAuthRecvAcceptV6
 			}
-			for _, l := range []wf.LayerID{layer, incoming} {
+			layers := []wf.LayerID{layer}
+			if !strictInbound {
+				layers = append(layers, incoming)
+			}
+			for _, l := range layers {
 				if err = add(l, rule.Weight, allow, match(wf.FieldIPRemoteAddress, rule.Prefix)); err != nil {
 					installErr = err
 					break
@@ -329,20 +365,7 @@ func arm(s api, luid uint64, app string, plan []EgressRule, protectForwarded boo
 	if installErr == nil && protectForwarded {
 		installErr = installForwardingRules(luid, add)
 	}
-	if installErr != nil {
-		// Remove only this failed attempt, preserving previous persistent filters.
-		for _, id := range g.ids {
-			_ = s.DeleteRule(id)
-		}
-		return nil, fmt.Errorf("kill switch installation failed: %w", installErr)
-	}
-	for _, r := range prior {
-		if err = s.DeleteRule(r.ID); err != nil {
-			// Keep the new deny rules installed; recover is required on cleanup error.
-			return nil, fmt.Errorf("kill switch replacement failed: %w", err)
-		}
-	}
-	return g, nil
+	return installErr
 }
 
 func installForwardingRules(luid uint64, add func(wf.LayerID, uint64, bool, ...*wf.Match) error) error {

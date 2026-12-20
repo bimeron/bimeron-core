@@ -34,7 +34,7 @@ add rule inet %[1]s output oifname != "lo" oifname != %[3]q meta mark != %[4]s m
 
 // Firewall permits the core's marked sockets, never all root processes.
 // No generic established permit is used in output: old connections must not leak.
-func Firewall(name string, policy *routing.Policy, disableIPv6, replace bool) (string, error) {
+func Firewall(name string, policy *routing.Policy, disableIPv6, replace, strictInbound bool) (string, error) {
 	if !ValidName(name) {
 		return "", fmt.Errorf("Linux interface name must be at most 15 ASCII characters")
 	}
@@ -79,5 +79,18 @@ func Firewall(name string, policy *routing.Policy, disableIPv6, replace bool) (s
 	}
 	// Forwarded/container traffic is outside the local TUN flow handler. Fail closed.
 	fmt.Fprintf(&b, "add chain inet %s forward { type filter hook forward priority -10; policy drop; }\n", FirewallTable)
+	if strictInbound {
+		fmt.Fprintf(&b, `add chain inet %[1]s input { type filter hook input priority -10; policy drop; }
+add rule inet %[1]s input iifname "lo" accept
+add rule inet %[1]s input iifname %[2]q accept
+add rule inet %[1]s input ct state established accept
+add rule inet %[1]s input ct state related icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+add rule inet %[1]s input ct state related icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+add rule inet %[1]s input meta nfproto ipv4 udp sport 67 udp dport 68 accept
+add rule inet %[1]s input meta nfproto ipv6 udp sport 547 udp dport 546 accept
+add rule inet %[1]s input ip6 hoplimit 255 ip6 saddr fe80::/10 icmpv6 type nd-router-advert accept
+add rule inet %[1]s input ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+`, FirewallTable, name)
+	}
 	return b.String(), nil
 }

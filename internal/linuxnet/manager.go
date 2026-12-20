@@ -21,9 +21,10 @@ var ErrTunnelNameInUse = errors.New("tunnel name is already in use")
 
 type Runner func(context.Context, string, string, ...string) ([]byte, error)
 type Manager struct {
-	Dir      string
-	Resolver string
-	Run      Runner
+	StrictInbound bool
+	Dir           string
+	Resolver      string
+	Run           Runner
 	// NoIPv6 reports a kernel without the IPv6 address family; nil means available.
 	NoIPv6 func() bool
 }
@@ -247,7 +248,7 @@ func (m *Manager) Guard(ctx context.Context, name string, p *routing.Policy, dis
 	if err != nil {
 		return err
 	}
-	script, err := Firewall(name, p, disableIPv6, present)
+	script, err := Firewall(name, p, disableIPv6, present, m.StrictInbound)
 	if err != nil {
 		return err
 	}
@@ -314,7 +315,7 @@ func (m *Manager) Configure(ctx context.Context, name string, mtu, dnsServerCoun
 		if e != nil {
 			return e
 		}
-		script, e := Firewall(name, p, disableIPv6, present)
+		script, e := Firewall(name, p, disableIPv6, present, m.StrictInbound)
 		if e != nil {
 			return e
 		}
