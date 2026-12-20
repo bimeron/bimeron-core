@@ -10,6 +10,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"io"
 	"net"
+	"net/netip"
 	"reflect"
 	"strings"
 	"sync"
@@ -266,7 +267,8 @@ func TestNetstackDNSTCPMetadata(t *testing.T) {
 	})
 	client, server := net.Pipe()
 	defer client.Close()
-	h.handleDNSTCP(dnsTCPFlow{server})
+	h.ProxyPath = func(netip.Addr) bool { return true }
+	h.HandleTCP(dnsTCPFlow{server})
 	query := dnsQuery(t)
 	frame := make([]byte, 2+len(query))
 	binary.BigEndian.PutUint16(frame, uint16(len(query)))
@@ -282,6 +284,9 @@ func TestNetstackDNSTCPMetadata(t *testing.T) {
 	answer := make([]byte, int(binary.BigEndian.Uint16(size[:])))
 	if _, err := io.ReadFull(client, answer); err != nil {
 		t.Fatal(err)
+	}
+	if h.ProxyDeliveries() != 0 {
+		t.Fatal(h.ProxyDeliveries())
 	}
 	if _, action, err := h.target("1.2.3.4:443"); err != nil || action != routing.Proxy {
 		t.Fatal("TCP DNS metadata was not applied", action, err)

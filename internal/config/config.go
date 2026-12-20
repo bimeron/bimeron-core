@@ -13,9 +13,11 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"bimeron/internal/accesskey"
@@ -33,22 +35,57 @@ const (
 	maxGeoSize = 64 * 1024 * 1024
 )
 
+// ParseExternalProbe returns a non-nil empty slice for off and ordered URLs otherwise.
+func ParseExternalProbe(value string) ([]string, error) {
+	if value == "off" {
+		return []string{}, nil
+	}
+	urls := strings.Split(value, " ")
+	seen := map[string]bool{}
+	for i, raw := range urls {
+		invalid := func() error {
+			return problem.New("external_probe_invalid", fmt.Sprintf("invalid external probe address %d", i+1)).In("Interface").At("ExternalProbe")
+		}
+		if i >= 8 || len(raw) > 2048 || strings.IndexFunc(raw, unicode.IsSpace) >= 0 || strings.ContainsAny(raw, "?#") {
+			return nil, invalid()
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+			return nil, invalid()
+		}
+		// Preserve the original path spelling when comparing addresses.
+		_, rest, _ := strings.Cut(raw, "://")
+		authority, path, slash := strings.Cut(rest, "/")
+		key := strings.ToLower(authority)
+		if slash {
+			key += "/" + path
+		}
+		if seen[key] {
+			return nil, invalid()
+		}
+		seen[key] = true
+	}
+	return urls, nil
+}
+
 type File struct {
-	SSConfSource     [32]byte `json:"-"`
-	keyFileDigest    [32]byte
-	DoHEndpoints     []dnsconfig.DoHEndpoint
-	Version          int
-	Name             string
-	Access           Access
-	Tunnel           Tunnel
-	Routing          routing.Config
-	GeoData          GeoData
-	geoData          *routing.GeoData
-	IKEv2            *systemvpn.Config
-	interfaceOptions bool
-	key              string
-	profile          *accesskey.Profile
-	ShadowTLS        *accesskey.ShadowTLS
+	// ExternalProbeURLs is nil for automatic selection and empty for disabled probes.
+	ExternalProbeURLs []string
+	SSConfSource      [32]byte `json:"-"`
+	keyFileDigest     [32]byte
+	DoHEndpoints      []dnsconfig.DoHEndpoint
+	Version           int
+	Name              string
+	Access            Access
+	Tunnel            Tunnel
+	Routing           routing.Config
+	GeoData           GeoData
+	geoData           *routing.GeoData
+	IKEv2             *systemvpn.Config
+	interfaceOptions  bool
+	key               string
+	profile           *accesskey.Profile
+	ShadowTLS         *accesskey.ShadowTLS
 	// lines maps "Section", "Section.Field", "Rule<n>" and "Rule<n>.Field" to
 	// one-based profile lines for problem locations.
 	// AllowedIPsMode is [Routing] AllowedIPsMode; empty means direct.
@@ -259,6 +296,8 @@ func parse(b []byte) (*File, error) {
 				c.Tunnel.MTU, err = number()
 			case "IPv6":
 				c.Tunnel.IPv6 = value
+			case "ExternalProbe":
+				c.ExternalProbeURLs, err = ParseExternalProbe(value)
 			case "DoH":
 				c.Tunnel.DoH = &value
 			case "DoHBootstrap":
@@ -701,6 +740,9 @@ func loadBaseBytes(c *File, path string, geoIP, geoSite []byte) (*File, error) {
 	var err error
 	if c.Version != 1 {
 		return nil, problem.New("profile_version_unsupported", "[Profile] Version must be 1").In("Profile").At("Version").Arg("version", "1")
+	}
+	if c.ExternalProbeURLs != nil && (runtime.GOOS != "windows" && runtime.GOOS != "linux" || c.Tunnel.Mode != "vpn" || c.IKEv2 != nil) {
+		return nil, problem.New("external_probe_unsupported_mode", "external probes require a Windows or Linux packet VPN").In("Interface").At("ExternalProbe")
 	}
 	if c.IKEv2 != nil {
 		if c.Tunnel.DoH != nil || c.Tunnel.DoHBootstrap != nil {
