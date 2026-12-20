@@ -21,6 +21,11 @@ mode=${3:-dry-run}
 repo=bimeron/bimeron-core
 commit=$(git rev-parse HEAD)
 targets=(android linux-amd64 linux-arm64 macos-amd64 macos-arm64 windows-amd64 windows-arm64)
+description="six CLI packages for Windows, Linux, and macOS (amd64 and arm64) and one Android AAR package"
+if [[ "$tag" == v0.6.0 ]]; then
+  targets=(linux-amd64 linux-arm64 windows-amd64 windows-arm64)
+  description="four CLI packages for Windows and Linux (amd64 and arm64)"
+fi
 assets=(SHA256SUMS update-manifest.json update-manifest.json.sig)
 for target in "${targets[@]}"; do
   assets+=("bimeron-${tag}-${target}.zip")
@@ -30,27 +35,27 @@ if [[ -z "${BIMERON_RELEASE_ED25519_PUBLIC_KEY:-}" ]]; then
   echo 'set BIMERON_RELEASE_ED25519_PUBLIC_KEY to the pinned public key' >&2
   exit 1
 fi
-if [[ -n "$(git status --porcelain)" ]]; then
-  echo 'the source checkout must be clean' >&2
-  exit 1
-fi
 for name in "${assets[@]}"; do
-  if [[ ! -f "$dir/$name" ]]; then
+  if [[ ! -f "$dir/$name" || -L "$dir/$name" ]]; then
     echo "missing release asset: $name" >&2
     exit 1
   fi
 done
-actual=$(find "$dir" -maxdepth 1 -type f -printf '%f\n' | sort)
+actual=$(find "$dir" -maxdepth 1 -mindepth 1 -printf '%f\n' | sort)
 expected=$(printf '%s\n' "${assets[@]}" | sort)
 if [[ "$actual" != "$expected" ]]; then
   echo 'release directory has unexpected files' >&2
   diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
   exit 1
 fi
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo 'the source checkout must be clean' >&2
+  exit 1
+fi
 sum_names=$(awk '{print $2}' "$dir/SHA256SUMS" | sort)
 zip_names=$(printf '%s\n' "${assets[@]:3}" | sort)
 if [[ "$sum_names" != "$zip_names" ]]; then
-  echo 'SHA256SUMS must list exactly the seven ZIP assets' >&2
+  echo 'SHA256SUMS must list exactly the expected ZIP assets' >&2
   exit 1
 fi
 (cd "$dir" && sha256sum --check --strict SHA256SUMS)
@@ -91,9 +96,9 @@ Bimeron Core $tag.
 
 For the capabilities of these packages, see the [README at this release tag](https://github.com/$repo/blob/$tag/README.md).
 
-The assets contain six CLI packages for Windows, Linux, and macOS (amd64 and arm64) and one Android AAR package. Each package includes LICENSE and THIRD_PARTY_NOTICES.txt. The Windows packages include the matching Wintun DLL and its license.
+The assets contain $description. Each package includes LICENSE and THIRD_PARTY_NOTICES.txt. The Windows packages include the matching Wintun DLL and its license.
 
-Verify archives with SHA256SUMS. Windows/Linux service update clients can verify update-manifest.json with update-manifest.json.sig and a separately trusted Ed25519 public key. Android is an AAR, not an installable app. Apple NetworkExtension is not included.
+Verify archives with SHA256SUMS. Windows/Linux service update clients can verify update-manifest.json with update-manifest.json.sig and a separately trusted Ed25519 public key. Apple NetworkExtension is not included.
 EOF
 prerelease=()
 if [[ "$tag" == *-* ]]; then prerelease=(--prerelease); fi

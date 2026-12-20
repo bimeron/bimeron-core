@@ -38,10 +38,13 @@ func TestReviewedDesktopVersionBounds(t *testing.T) {
 		{"0.4.0", true},
 		{"0.4.1-rc.1", true},
 		{"0.4.1", true},
-		{"0.4.2-0", false},
-		{"0.4.2-0.1", false},
-		{"0.4.2-alpha.1", false},
-		{"0.4.2", false},
+		{"0.4.2", true},
+		{"0.5.0-rc.1", true},
+		{"0.5.0", true},
+		{"0.5.1-0", false},
+		{"0.5.1-0.1", false},
+		{"0.5.1-alpha.1", false},
+		{"0.5.1", false},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			min, minErr := CompareVersions(tc.version, compat.Min)

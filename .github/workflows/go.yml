@@ -310,7 +310,7 @@ jobs:
       - name: Check pinned XRAY_JSON worker
         run: |
           $core = Join-Path $env:RUNNER_TEMP 'bimeron.exe'
-          go build -trimpath -ldflags '-H windowsgui -X bimeron/internal/xrayjson.nativePrototype=enabled' -o $core ./cmd/bimeron
+          go build -trimpath -ldflags '-X bimeron/internal/xrayjson.nativePrototype=enabled' -o $core ./cmd/bimeron
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:BIMERON_XRAY_CORE_BIN = $core
           go test -race ./internal/xrayjson -count=1
@@ -448,6 +448,16 @@ jobs:
           go version
       - run: sh scripts/release-go.sh run scripts/build-dist.go
       - run: sh scripts/release-go.sh run scripts/check-dist.go
+      - name: Verify the Desktop distribution subset
+        run: |
+          subset=$(mktemp -d)
+          cp -r dist/{linux,windows}-{amd64,arm64} "$subset/"
+          export BIMERON_DIST_DIR="$subset"
+          sh scripts/release-go.sh run scripts/check-dist.go -desktop
+          touch "$subset/linux-amd64/extra"
+          if sh scripts/release-go.sh run scripts/check-dist.go -desktop; then exit 1; fi
+          rm "$subset/linux-amd64/extra" "$subset/windows-arm64/wintun.dll"
+          if sh scripts/release-go.sh run scripts/check-dist.go -desktop; then exit 1; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cli-dist
@@ -544,5 +554,9 @@ jobs:
           for target in android linux-amd64 linux-arm64 macos-amd64 macos-arm64 windows-amd64 windows-arm64; do
             zip -qr "$release/bimeron-v0.0.0-ci-$target.zip" "$target"
           done
+          for target in linux-amd64 linux-arm64 windows-amd64 windows-arm64; do
+            cp "$release/bimeron-v0.0.0-ci-$target.zip" "$release/bimeron-v0.6.0-$target.zip"
+          done
           cd "$GITHUB_WORKSPACE"
+          sh scripts/release-go.sh run scripts/check-release-provenance.go -tag v0.6.0 -dir "$release" -commit "$EXPECTED_SHA"
           sh scripts/release-go.sh run scripts/check-release-provenance.go -tag v0.0.0-ci -dir "$release" -commit "$EXPECTED_SHA"

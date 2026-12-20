@@ -21,7 +21,7 @@ func openSelf() (string, string, func(), error) {
 	}
 	if !isWorkerExecutable(file) {
 		release()
-		return "", "", nil, errors.New("Core image requires the Windows GUI subsystem")
+		return "", "", nil, errors.New("Core image requires the Windows console subsystem")
 	}
 	return executable, filepath.Dir(executable), release, nil
 }
@@ -32,13 +32,12 @@ func isWorkerExecutable(file *os.File) bool {
 		return false
 	}
 	defer p.Close()
-	// A console image cannot start under the restricted service token in
-	// Session 0. The worker uses inherited pipes and needs no console.
+	// RestrictProcess launches this console image with CREATE_NO_WINDOW.
 	switch h := p.OptionalHeader.(type) {
 	case *pe.OptionalHeader32:
-		return h.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_GUI
+		return h.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_CUI
 	case *pe.OptionalHeader64:
-		return h.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_GUI
+		return h.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_CUI
 	default:
 		return false
 	}

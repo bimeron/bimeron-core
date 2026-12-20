@@ -84,7 +84,7 @@ func run() error {
 		if err := os.MkdirAll(filepath.Dir(bin), 0755); err != nil {
 			return err
 		}
-		ldflags := "-s -w"
+		ldflags := "-s -w" + release.NativeRunnerFlags(target.os, target.arch)
 		if version != "" {
 			ldflags += " -X bimeron/core.Version=" + coreVersion
 		}

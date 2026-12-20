@@ -5,7 +5,7 @@ import "errors"
 // ChildCommand is private to Core and carries no profile data on the command line.
 const ChildCommand = "xray-child"
 
-// nativePrototype is opt-in for local validation builds and remains off in releases.
+// nativePrototype is set by the linker for supported Desktop distributions.
 var nativePrototype string
 
 func NativePrototype() bool { return nativePrototype == "enabled" }

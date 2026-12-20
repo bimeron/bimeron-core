@@ -44,6 +44,7 @@ func RestrictProcess(cmd *exec.Cmd) (func(), error) {
 		restricted.Close()
 		return nil, err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(restricted), HideWindow: true}
+	// Do not create a console under the restricted Session 0 token.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(restricted), HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	return func() { restricted.Close() }, nil
 }

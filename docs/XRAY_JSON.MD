@@ -82,12 +82,16 @@ The service must read the selected record without broadening access to other use
 - Confirm DNS, ordered routes, tags and the 13-outbound probe and fallback behavior match the pinned Xray runtime on controlled endpoints.
 - Confirm the worker uses Core-owned physical egress and authenticated private ingress. Verify TCP, UDP, DNS, kill-switch retention after a worker crash and clean recovery on both platforms.
 
-## Local native runner prototype
+## Native runner distribution builds
 
-The prototype keeps the v1 Desktop wire contract. Build an opt-in local Core with
-`-ldflags "-X bimeron/internal/xrayjson.nativePrototype=enabled"` for Linux. Add
-`-H windowsgui` to those linker flags on Windows for the restricted process
-launch design. The default build keeps the capability disabled. Desktop release
+`scripts/build-dist.go` enables the runner for Windows and Linux on amd64
+and arm64. Windows keeps the console subsystem for interactive commands,
+output and exit status. Only the restricted worker starts with
+`CREATE_NO_WINDOW` and inherited pipes. Verify launch under the installed
+Session 0 service token before release.
+
+Local validation builds use `-ldflags "-X bimeron/internal/xrayjson.nativePrototype=enabled"`.
+Plain `go build` keeps the capability disabled. Desktop release
 activation still requires independently verified CLI and live Hello capabilities
 and installed-service acceptance.
 

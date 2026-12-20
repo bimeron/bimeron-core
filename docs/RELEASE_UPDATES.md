@@ -1,17 +1,18 @@
 # Signed service update releases
 
-The prepared release contains the existing seven ZIPs and `SHA256SUMS`, plus
-`update-manifest.json` and `update-manifest.json.sig`. The four desktop service
-targets in the manifest are Windows and Linux on amd64 and arm64. macOS and
-Android packages remain in the release but are outside this service updater.
+Core v0.6.0 ships four Windows and Linux ZIPs for amd64 and arm64.
+Other releases also ship two macOS ZIPs and one Android ZIP. Each release
+includes `SHA256SUMS`, `update-manifest.json` and `update-manifest.json.sig`.
+The service manifest covers only the four Windows and Linux targets.
 
 ## Reviewed compatibility values
 
 Before tagging, review `release/compatibility.json`: `ipc_min`, `ipc_max`,
 `gui_min`, `gui_max_exclusive`, and `profile_format`. The current file allows GUI
-`[0.3.1, 0.4.2-0)` with IPC 1 and profile format 1, and sets `gui_reviewed` to
+`[0.3.1, 0.5.1-0)` with IPC 1 and profile format 1, and sets `gui_reviewed` to
 `true`. The interval includes intermediate Desktop versions and 0.4.1
-prereleases. Its exclusive upper bound excludes 0.4.2 and all its prereleases.
+prereleases. Its exclusive upper bound excludes 0.5.1 and all its prereleases.
+Desktop 0.5.0 source at 7251c6b9 retains the 0.4.1 updater checks. This source review does not certify installed-service acceptance.
 The published Desktop 0.4.0 and 0.4.1 updater source pins both hardware keys,
 uses the same version ordering for these bounds, and accepts IPC 1 and profile
 format 1 for Windows and Linux on amd64 and arm64.
@@ -113,14 +114,15 @@ and update the recorded figures.
 ## Publish prepared bytes
 
 The tag CI builds and tests distributions but never creates a release. Build
-the seven ZIPs once from a clean commit and name them
+the selected ZIPs once from a clean commit and name them
 `bimeron-<tag>-<target>.zip`, where `<target>` is `android`, `linux-amd64`,
 `linux-arm64`, `macos-amd64`, `macos-arm64`, `windows-amd64`, or `windows-arm64`.
+For v0.6.0, use the Windows and Linux modes of `build-dist.go` in one empty distribution directory. Run `check-dist.go -desktop` before archiving. Omit Android and macOS. Other releases retain the default full checks.
 Each desktop ZIP holds its `dist/` directory, so the executable is at
 `<target>/bimeron` (`<target>/bimeron.exe` on Windows). Calculate `SHA256SUMS`
 over those exact files, then generate and verify the signed manifest from the
 completed ZIPs. The Android build is separate from `build-dist.go`. The
-publisher requires a clean source checkout. Keep all ten assets in one
+publisher requires a clean source checkout. Keep all assets (seven for v0.6.0, ten otherwise) in one
 directory and do not change them after signing. With the matching public key in
 the environment, run the default dry-run:
 
@@ -128,7 +130,7 @@ the environment, run the default dry-run:
 scripts/publish-prepared-release.sh v0.1.0-beta.3 /absolute/path/to/release
 ```
 
-The command checks the exact asset set, all seven ZIP checksums and ZIP
+The command checks the exact asset set, all ZIP checksums and ZIP
 structure, build provenance, signed manifest, archive sizes, and compatibility
 policy. `scripts/check-release-provenance.go` reads the Go build information of
 every packaged binary. Each CLI executable must record the release commit as

@@ -4,7 +4,7 @@ Status: design baseline, recorded before implementation. Applies to Windows and 
 
 ## Current contract
 
-The release job builds seven ZIP assets and SHA256SUMS. Desktop ZIPs contain one CLI/service executable, licenses, and, on Windows, Wintun and its license. The core version comes from the tag through `BIMERON_VERSION`; IPC protocol is currently 1. `hello` returns protocol version, core build details, and capabilities. Profile format is `.conf`. `service update` runs with Administrator/root privileges, copies its own executable into the protected installation directory, stops the service, swaps executable and backup, then restarts only if previously running. It currently treats process startup as success. Owner and boot settings remain in SCM/systemd; VPN does not reconnect.
+The release job builds four Windows and Linux ZIP assets for v0.6.0 or seven ZIP assets for other releases and SHA256SUMS. Desktop ZIPs contain one CLI/service executable, licenses, and, on Windows, Wintun and its license. The core version comes from the tag through `BIMERON_VERSION`; IPC protocol is currently 1. `hello` returns protocol version, core build details, and capabilities. Profile format is `.conf`. `service update` runs with Administrator/root privileges, copies its own executable into the protected installation directory, stops the service, swaps executable and backup, then restarts only if previously running. It currently treats process startup as success. Owner and boot settings remain in SCM/systemd; VPN does not reconnect.
 
 ## Release metadata
 
