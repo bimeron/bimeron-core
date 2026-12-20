@@ -93,6 +93,9 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 		engine = core.New(options)
 	}
 	server := control.NewServer(engine)
+	if hold != nil {
+		server.ConditionalRecovery = engine.ConditionalRecovery
+	}
 	server.EnableWindowsNetworkObservation()
 	if wintun != nil {
 		server.WintunAdapterStatus = wintun.AdapterStatus
