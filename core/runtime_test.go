@@ -427,3 +427,15 @@ func TestProxyBootstrapSSConfDNSError(t *testing.T) {
 		t.Fatalf("unexpected proxy bootstrap error: %v", err)
 	}
 }
+
+func TestDNSRestoreUnconfirmedCleanup(t *testing.T) {
+	var actions int
+	c := &cleanup{}
+	for _, code := range []string{"ordinary", "dns_restore_unconfirmed", "other"} {
+		c.add(func() error { actions++; return fault(code, false) })
+	}
+	err := c.Close()
+	if actions != 3 || err == nil || err.Error() != "dns_restore_unconfirmed" || !cleanupFailed(err) {
+		t.Fatalf("actions %d, error %v", actions, err)
+	}
+}

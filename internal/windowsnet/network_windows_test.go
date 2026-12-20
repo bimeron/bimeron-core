@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,11 +16,16 @@ $global:routes = @([pscustomobject]@{DestinationPrefix='192.168.0.0/16';Interfac
 $global:rules = @([pscustomobject]@{Name='other-rule';Comment='OtherSoftware'})
 $global:removedDns = @()
 $global:removedRoutes = @()
-function Get-NetAdapter { [pscustomobject]@{ifIndex=42;Name='Bimeron'} }
+function Get-NetAdapter { [pscustomobject]@{InterfaceGuid='{10000000-2000-3000-4000-500000000001}';ifIndex=42;Name='Bimeron'} }
 function Set-NetIPInterface {}
 function New-NetIPAddress {}
 function Set-DnsClient {}
-function Set-DnsClientServerAddress {}
+$global:interfaceState = @{NameServer=''}
+function Get-ItemProperty { $global:interfaceState }
+function New-ItemProperty { param($LiteralPath,$Name,$PropertyType,$Value) $global:interfaceState[$Name]=$Value }
+function Set-ItemProperty { param($LiteralPath,$Name,$Value) $global:interfaceState[$Name]=$Value }
+function Remove-ItemProperty { param($LiteralPath,$Name) $global:interfaceState.Remove($Name) }
+function Set-DnsClientServerAddress { param($InputObject,$ServerAddresses,[switch]$ResetServerAddresses) $global:interfaceState.NameServer=$ServerAddresses -join ',' }
 function Get-DnsClientServerAddress { [pscustomobject]@{ServerAddresses=@('192.168.1.1')} }
 function Clear-DnsClientCache {}
 function New-NetRoute {
@@ -38,7 +44,7 @@ function Add-DnsClientNrptRule {
 }
 function Get-DnsClientNrptPolicy { param([switch]$Effective) [pscustomobject]@{Namespace=@('.');NameServers='198.18.0.2'} }
 function Get-DnsClientNrptRule { $global:rules }
-function Test-Path { param($LiteralPath) [bool]$global:gpoNrptKey }
+function Test-Path { param($LiteralPath) ($LiteralPath -like '*Tcpip*') -or [bool]$global:gpoNrptKey }
 function Remove-DnsClientNrptRule {
  param($Name,[switch]$Force)
  $global:removedDns += $Name
@@ -49,10 +55,11 @@ func mocked(t *testing.T, c Config, extra string) map[string]any {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), fixtureTimeout)
 	defer cancel()
-	cmd, err := PowerShellCommand(ctx, fixtureSource(c, mockCmdlets+extra))
+	cmd, err := PowerShellCommand(ctx, "& ([scriptblock]::Create([Console]::In.ReadToEnd()))")
 	if err != nil {
 		t.Fatal(err)
 	}
+	cmd.Stdin = strings.NewReader(fixtureSource(c, mockCmdlets+extra))
 	b, err, diagnostic := runFixture(ctx, cmd, nil)
 	if err != nil {
 		t.Fatalf("mocked PowerShell fixture failed: %s", diagnostic)
@@ -248,15 +255,140 @@ func TestInspectRefusesGroupPolicyNrpt(t *testing.T) {
 	}
 }
 
+func TestDnsOperationRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, external, action string
+		ambiguous                      bool
+		want                           string
+		writes                         int
+	}{
+		{"static", "1.1.1.1,9.9.9.9", "", "recover", false, "1.1.1.1,9.9.9.9", 1},
+		{"automatic", "", "", "cleanup", false, "", 1},
+		{"foreign", "", "8.8.8.8", "recover", false, "8.8.8.8", 0},
+		{"rollback", "", "", "cleanup", true, "198.18.0.2", 0},
+		{"intent", "", "", "recover", true, "198.18.0.2", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `$global:interfaceState.NameServer='` + tc.before + `'
+   function Run-Action { & {` + script + `} }
+   `
+			if tc.ambiguous {
+				body += "function Set-ItemProperty { throw 'injected confirm failure' }\n"
+			}
+			body += `$setupError=''
+   try { $null=Run-Action } catch { $setupError=$_.Exception.Message }
+   $taskConfig.action='` + tc.action + `'
+   $global:writes=0
+   function Set-DnsClientServerAddress { param($InputObject,$ServerAddresses,[switch]$ResetServerAddresses) $global:writes++; $global:interfaceState.NameServer=$ServerAddresses -join ',' }
+   `
+			if tc.external != "" {
+				body += "$global:interfaceState.NameServer='" + tc.external + "'\n"
+			}
+			body += `$errors=@()
+   foreach ($i in 1..2) { try { $null=Run-Action } catch { $errors+=$_.Exception.Message } }
+   @{dns=$global:interfaceState.NameServer;writes=$global:writes;errors=$errors;setup=$setupError} | ConvertTo-Json -Compress`
+			r := mocked(t, Config{Action: "setup", Name: "Bimeron", Tag: "BimeronCore:test", Index: 42}, body)
+			errors := r["errors"].([]any)
+			if r["dns"] != tc.want || r["writes"] != float64(tc.writes) {
+				t.Fatal(r)
+			}
+			if tc.ambiguous {
+				if len(errors) != 2 || r["setup"] != "dns_restore_unconfirmed" {
+					t.Fatal(r)
+				}
+				for _, e := range errors {
+					if e != "dns_restore_unconfirmed" {
+						t.Fatal(r)
+					}
+				}
+			} else if len(errors) != 0 || r["setup"] != "" {
+				t.Fatal(r)
+			}
+		})
+	}
+}
+
+func TestDnsOperationRecoveryAfterRestart(t *testing.T) {
+	// Separate PowerShell processes share only the fake journal file.
+	journal := strings.ReplaceAll(filepath.Join(t.TempDir(), "operation.json"), "'", "''")
+	fixture := `$file='` + journal + `'
+ function Get-ItemProperty {
+    if ([IO.File]::Exists($file)) { $global:interfaceState.BimeronCoreDnsOperation=[IO.File]::ReadAllText($file) }
+    $global:interfaceState
+ }
+ function New-ItemProperty { param($LiteralPath,$Name,$PropertyType,$Value) [IO.File]::WriteAllText($file,$Value) }
+ function Set-ItemProperty { param($LiteralPath,$Name,$Value) [IO.File]::WriteAllText($file,$Value) }
+ function Remove-ItemProperty { [IO.File]::Delete($file) }
+ $global:writes=0
+ function Set-DnsClientServerAddress { param($InputObject,$ServerAddresses,[switch]$ResetServerAddresses)
+    $global:writes++; $global:interfaceState.NameServer=$ServerAddresses -join ','
+ }
+ `
+	c := Config{Action: "cleanup", Name: "Bimeron", Tag: "BimeronCore:test", Index: 42}
+	action := func(before string) map[string]any {
+		return mocked(t, c, fixture+"$global:interfaceState.NameServer='"+before+"'\n"+`$null=& {`+script+`}
+  @{dns=$global:interfaceState.NameServer; writes=$global:writes; journal=[IO.File]::Exists($file)} | ConvertTo-Json -Compress`)
+	}
+	if r := action("9.9.9.9"); r["writes"] != float64(0) || r["journal"] != false {
+		t.Fatal(r)
+	}
+	c.Action = "setup"
+	if r := action("9.9.9.9"); r["writes"] != float64(1) || r["journal"] != true {
+		t.Fatal(r)
+	}
+	c.Action = "recover"
+	if r := action("198.18.0.2"); r["writes"] != float64(1) || r["dns"] != "9.9.9.9" || r["journal"] != false {
+		t.Fatal(r)
+	}
+	if r := action("9.9.9.9"); r["writes"] != float64(0) || r["journal"] != false {
+		t.Fatal(r)
+	}
+}
+
+func TestDNSRestoreUnconfirmedBoundary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureTimeout)
+	defer cancel()
+	_, err := executeScript(ctx, Config{}, "[Console]::Error.WriteLine('private detail'); throw 'dns_restore_unconfirmed'")
+	if err != ErrDNSRestoreUnconfirmed || err.Error() != "dns_restore_unconfirmed" {
+		t.Fatal("lost DNS error code")
+	}
+	_, err = executeScript(ctx, Config{}, "throw 'different failure'")
+	if err == nil || err == ErrDNSRestoreUnconfirmed {
+		t.Fatal("lost unrelated failure")
+	}
+}
+
+func TestInspectAndPendingSeeJournalWithoutNrpt(t *testing.T) {
+	body := `$global:rules = @()
+    function Run-Action { & {` + script + `} }
+    $clear = Run-Action
+    $global:interfaceState.BimeronCoreDnsOperation = '{"phase":"intent"}'
+    $pending = Run-Action
+    $taskConfig.action = 'inspect'
+    $caught = $false
+    try { $null = Run-Action } catch { $caught = $_.Exception.Message -ceq 'dns_restore_unconfirmed' }
+    @{clear=$clear; pending=$pending; caught=$caught; journal=$global:interfaceState.BimeronCoreDnsOperation} | ConvertTo-Json -Compress`
+	r := mocked(t, Config{Action: "pending"}, body)
+	if r["clear"] != "clear" || r["pending"] != "pending" || r["caught"] != true || r["journal"] != `{"phase":"intent"}` {
+		t.Fatal(r)
+	}
+}
+
 // Exercise Recover with the embedded manager and in-memory PowerShell cmdlets.
 func TestRecoverOwnershipBoundary(t *testing.T) {
 	manager := script
 	defer func() { script = manager }()
 	ctx, cancel := context.WithTimeout(context.Background(), fixtureTimeout)
 	defer cancel()
-	script = mockCmdlets + `
+	script = `
 $PSModuleAutoLoadingPreference = 'None'
-Add-DnsClientNrptRule -Comment 'BimeronCore:old-session'
+$global:rules = @(
+    [pscustomobject]@{Name='our-rule';Comment='BimeronCore:old-session'}
+    [pscustomobject]@{Name='other-rule';Comment='OtherSoftware'}
+)
+function Get-NetAdapter {}
+function Clear-DnsClientCache {}
+function Get-DnsClientNrptRule { $global:rules }
 function Remove-DnsClientNrptRule {
     param($Name,[switch]$Force)
     if ($Name -ne 'our-rule') { throw 'foreign DNS removal' }
@@ -271,7 +403,8 @@ if ($global:rules.Count -ne 1 -or $global:rules[0].Name -ne 'other-rule') { thro
 	if err := Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	script = mockCmdlets + `
+	script = `
+$PSModuleAutoLoadingPreference = 'None'
 function Get-DnsClientNrptRule { throw 'fixture enumeration failed' }
 ` + manager
 	if err := Recover(ctx); err == nil || !strings.Contains(err.Error(), "fixture enumeration failed") {
