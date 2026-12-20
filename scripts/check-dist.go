@@ -10,6 +10,7 @@ import (
 	"debug/macho"
 	"debug/pe"
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,7 +33,19 @@ func check() error {
 	if dist == "" {
 		dist = "dist"
 	}
-	for _, platform := range []string{"windows", "linux", "macos"} {
+	desktop := flag.Bool("desktop", false, "require exactly the four Windows and Linux distributions")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", flag.Args())
+	}
+	platforms := []string{"windows", "linux", "macos"}
+	if *desktop {
+		platforms = []string{"windows", "linux"}
+		if err := files(dist, []string{"linux-amd64", "linux-arm64", "windows-amd64", "windows-arm64"}); err != nil {
+			return err
+		}
+	}
+	for _, platform := range platforms {
 		for _, arch := range []string{"amd64", "arm64"} {
 			dir := filepath.Join(dist, platform+"-"+arch)
 			want := []string{"LICENSE", "THIRD_PARTY_NOTICES.txt", "bimeron"}

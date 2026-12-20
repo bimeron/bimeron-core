@@ -44,12 +44,12 @@ func TestRepairAcquisitionSignedPolicyNegatives(t *testing.T) {
 		name, min, max string
 		accept         bool
 	}{
-		{"current release", "0.3.1", "0.4.2-0", true},
+		{"current release", "0.3.1", "0.5.1-0", true},
 		{"previous release", "0.3.0", "0.3.2", false},
-		{"wider upper", "0.3.1", "0.4.2", false},
-		{"wider lower", "0.3.0", "0.4.2-0", false},
+		{"wider upper", "0.3.1", "0.5.1", false},
+		{"wider lower", "0.3.0", "0.5.1-0", false},
 		{"narrower upper", "0.3.1", "0.3.3", false},
-		{"narrower lower", "0.3.2", "0.4.2-0", false},
+		{"narrower lower", "0.3.2", "0.5.1-0", false},
 		{"other window", "0.4.0", "0.4.1", false},
 		{"empty window", "0.3.1", "0.3.1", false},
 	} {

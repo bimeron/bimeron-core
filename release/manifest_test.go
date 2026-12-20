@@ -70,7 +70,7 @@ func TestManifestGenerationAndTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"channel": "beta"`) || !strings.Contains(string(data), `"size":`) || !strings.Contains(string(data), `"gui_min": "0.3.1"`) || !strings.Contains(string(data), `"gui_max_exclusive": "0.4.2-0"`) || !strings.Contains(string(data), `"gui_reviewed": true`) {
+	if !strings.Contains(string(data), `"channel": "beta"`) || !strings.Contains(string(data), `"size":`) || !strings.Contains(string(data), `"gui_min": "0.3.1"`) || !strings.Contains(string(data), `"gui_max_exclusive": "0.5.1-0"`) || !strings.Contains(string(data), `"gui_reviewed": true`) {
 		t.Fatal(string(data))
 	}
 	var manifest struct {
@@ -361,6 +361,38 @@ func TestReleaseScriptsRefuseTestKey(t *testing.T) {
 			t.Fatalf("publisher ran with %s: %v %s", tc.env, err, out)
 		}
 	}
+}
+
+func TestDesktopPublisherRejectsWrongInventory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("publisher runs on the bash release host")
+	}
+	dir := t.TempDir()
+	add := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func(tag, want string) {
+		t.Helper()
+		cmd := exec.Command("bash", "../scripts/publish-prepared-release.sh", tag, dir)
+		cmd.Env = append(os.Environ(), "BIMERON_RELEASE_ED25519_PUBLIC_KEY="+release.HardwareReleaseKeys[0])
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), want) {
+			t.Fatalf("want %q, got %v: %s", want, err, out)
+		}
+	}
+	for _, name := range []string{"SHA256SUMS", "update-manifest.json", "update-manifest.json.sig"} {
+		add(name)
+	}
+	for _, target := range []string{"linux-amd64", "linux-arm64", "windows-amd64"} {
+		add("bimeron-v0.6.0-" + target + ".zip")
+	}
+	reject("v0.6.0", "missing release asset: bimeron-v0.6.0-windows-arm64.zip")
+	add("bimeron-v0.6.0-windows-arm64.zip")
+	add("bimeron-v0.6.0-macos-arm64.zip")
+	reject("v0.6.0", "unexpected files")
+	reject("v0.6.1", "missing release asset: bimeron-v0.6.1-android.zip")
 }
 
 func writeManifestArchive(t *testing.T, path, name string, content []byte, extraNames ...string) {

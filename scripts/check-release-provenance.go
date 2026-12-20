@@ -43,7 +43,11 @@ func run(tag, dir, commit string) error {
 	if tag == "" || len(commit) != 40 || strings.Trim(commit, "0123456789abcdef") != "" {
 		return errors.New("-tag and a full lowercase -commit are required")
 	}
-	for _, goos := range []string{"linux", "macos", "windows"} {
+	platforms := []string{"linux", "macos", "windows"}
+	if tag == "v0.6.0" {
+		platforms = []string{"linux", "windows"}
+	}
+	for _, goos := range platforms {
 		for _, goarch := range []string{"amd64", "arm64"} {
 			target := goos + "-" + goarch
 			binary := "bimeron"
@@ -62,6 +66,9 @@ func run(tag, dir, commit string) error {
 				return fmt.Errorf("%s/%s: %w", target, binary, err)
 			}
 		}
+	}
+	if tag == "v0.6.0" {
+		return nil
 	}
 	aar, err := zipEntry(filepath.Join(dir, "bimeron-"+tag+"-android.zip"), "android/bimeron-core.aar", maxAndroid)
 	if err != nil {
