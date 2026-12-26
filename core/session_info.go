@@ -83,3 +83,39 @@ func (e *Engine) DiagnosticProfileProbe(session string, attempt int) func(contex
 	}
 	return e.diagnosticFacts
 }
+
+// ConnectedAttemptLifetime is cancelled when this connected attempt retires.
+// It does not consume events or observe another session's lifetime.
+func (e *Engine) ConnectedAttemptLifetime(session string, attempt int) context.Context {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.connectedAttemptLifetimeLocked(session, attempt)
+}
+
+func (e *Engine) connectedAttemptLifetimeLocked(session string, attempt int) context.Context {
+	s := e.status
+	if !e.active || e.stopRequested || e.diagnosticRetired || e.runResult == nil ||
+		e.runResult.lifetime == nil || e.runResult.lifetime.Err() != nil || s.State != Connected || s.Session == nil ||
+		!s.Session.Active || s.Session.Mode != "vpn" || s.Session.ID != session || s.Attempt != attempt {
+		return nil
+	}
+	if e.diagnosticLifetime == nil {
+		e.diagnosticLifetime, e.diagnosticRetire = context.WithCancel(e.runResult.lifetime)
+	}
+	return e.diagnosticLifetime
+}
+
+func (e *Engine) retireDiagnosticAttempt() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.retireDiagnosticAttemptLocked()
+}
+
+func (e *Engine) retireDiagnosticAttemptLocked() {
+	e.diagnosticRetired = true
+	e.diagnosticRoute = nil
+	if e.diagnosticRetire != nil {
+		e.diagnosticRetire()
+		e.diagnosticLifetime, e.diagnosticRetire = nil, nil
+	}
+}

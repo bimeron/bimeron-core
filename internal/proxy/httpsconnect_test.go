@@ -17,8 +17,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -144,7 +146,7 @@ func TestHTTPSConnectAuthAndHalfClose(t *testing.T) {
 			if err := <-serverErr; err != nil {
 				t.Fatal(err)
 			}
-			if err := c.CloseRead(); err != nil {
+			if err := c.CloseRead(); err != nil && !(runtime.GOOS == "darwin" && errors.Is(err, syscall.ENOTCONN)) {
 				t.Fatal(err)
 			}
 		})

@@ -14,6 +14,9 @@ int main(void) {
     char config[] = "[Profile]\nVersion = 1\n[AccessKey]\nSS = ss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8388\n";
     char file_config[] = "[Profile]\nVersion = 1\n[AccessKey]\nFile = secret.key\n";
     char kill_switch_config[] = "[Profile]\nVersion = 1\n[AccessKey]\nSS = ss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8388\n[Interface]\nKillSwitch = true\n";
+    char *xray = RLCheckXrayRecord(NULL, 65537);
+    assert(xray && strcmp(xray, "source_limit_exceeded") == 0);
+    RLFree(xray);
     assert(RLCreate(NULL,0) == 0);
     assert(RLCreate(file_config, (int)strlen(file_config)) == 0);
     assert(RLCreate(kill_switch_config, (int)strlen(kill_switch_config)) == 0);
@@ -70,6 +73,18 @@ int main(void) {
     assert(settings && strstr(settings,"\"mtu\":1420")); RLFree(settings);
     char *status = RLStatus(handle);
     assert(status && strstr(status,"disconnected")); RLFree(status);
+    char snapshot_request[] = "{\"version\":1,\"command\":\"dev_snapshot\"}";
+    char *snapshot = RLDiagnostics(handle, snapshot_request, (int)strlen(snapshot_request));
+    assert(snapshot && strstr(snapshot, "\"instance\"") && !strstr(snapshot, "\"retry_now\""));
+    RLFree(snapshot);
+    char retry_request[] = "{\"version\":1,\"command\":\"retry_now\"}";
+    char *retry = RLDiagnostics(handle, retry_request, (int)strlen(retry_request));
+    assert(retry && strstr(retry, "\"error\":\"unsupported\""));
+    RLFree(retry);
+    char ping_request[] = "{\"version\":1,\"command\":\"ping\"}";
+    char *ping = RLDiagnostics(handle, ping_request, (int)strlen(ping_request));
+    assert(ping && strstr(ping, "\"error\":\"unsupported\""));
+    RLFree(ping);
     char *events = RLEvents(handle);
     assert(events && strcmp(events,"[]") == 0); RLFree(events);
     unsigned char output[65535];
@@ -81,9 +96,11 @@ int main(void) {
     pthread_t thread;
     assert(pthread_create(&thread,NULL,reader,&handle) == 0);
     usleep(20000);
-    assert(RLStop(handle) == 0);
+    assert(RLStopKnown(handle, 0) == -1);
+    assert(RLStopKnown(handle, 5000) == 0);
     assert(pthread_join(thread,NULL) == 0);
     assert(RLStatus(handle) == NULL);
+    assert(RLStopKnown(handle, 5000) == -2);
     assert(RLStop(handle) == 0);
     return 0;
 }
