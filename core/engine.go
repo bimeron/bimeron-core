@@ -162,9 +162,13 @@ func lastErrorCode(err error) string {
 }
 
 type Engine struct {
-	diagnosticConnect func(context.Context) error
-	endpointEcho      *endpointEcho
-	diagnosticFacts   func(context.Context, string) map[string]string
+	diagnosticLifetime context.Context
+	diagnosticRoute    diagnosticDial
+	diagnosticRetired  bool
+	diagnosticRetire   context.CancelFunc
+	diagnosticConnect  func(context.Context) error
+	endpointEcho       *endpointEcho
+	diagnosticFacts    func(context.Context, string) map[string]string
 	// lifecycle serializes Start and the cancellation step of Stop, so a
 	// kill switch handover cannot interleave with another session change.
 	lifecycle sync.Mutex
@@ -236,6 +240,7 @@ func ProtectionStartFailureReason(code string) string {
 }
 
 type runResult struct {
+	lifetime           context.Context
 	acquisitionFailure error
 	protectionAcquired bool
 	writeUpdateHold    func() error // set under mu before teardown commits to retention
@@ -345,8 +350,11 @@ func (e *Engine) transitionLocked(state State, err error) {
 	if e.status.State == state && (err == nil || e.status.LastError == lastErrorCode(err)) {
 		return
 	}
-	if e.status.State == Connected && state != Connected && e.endpointEcho != nil {
-		e.endpointEcho.retire()
+	if e.status.State == Connected && state != Connected {
+		e.retireDiagnosticAttemptLocked()
+		if e.endpointEcho != nil {
+			e.endpointEcho.retire()
+		}
 	}
 	e.status.State = state
 	e.status.Since = time.Now()
@@ -372,6 +380,7 @@ func (e *Engine) transitionLocked(state State, err error) {
 		e.status.NextAttemptAt = time.Time{}
 	}
 	if state == Connected {
+		e.diagnosticRetired = false
 		e.connectedLocked()
 	}
 	if state == Connected || state == Stopping || state == Disconnected {
@@ -450,6 +459,7 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 		// session and releases its lock but keeps the persistent filters for
 		// the next Acquire to replace, so switching profiles leaves no gap.
 		e.handover = true
+		e.retireDiagnosticAttemptLocked()
 		e.cancel()
 		previous := e.runResult
 		e.mu.Unlock()
@@ -488,7 +498,7 @@ func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 	e.stats = &telemetry.Counters{}
 	cfg.stats = e.stats
 	ctx, e.cancel = context.WithCancel(ctx)
-	e.runResult = &runResult{done: make(chan struct{}), acquired: make(chan struct{})}
+	e.runResult = &runResult{lifetime: ctx, done: make(chan struct{}), acquired: make(chan struct{})}
 	e.active = true
 	e.holding, e.handover, e.protected, e.abandon, e.stopRequested = false, false, false, false, false
 	e.residual = false // the run owns or replaces any earlier protection
@@ -616,6 +626,7 @@ func (e *Engine) Stop(ctx context.Context) error {
 func (e *Engine) stopLocked() *runResult {
 	if e.active {
 		e.stopRequested = true
+		e.retireDiagnosticAttemptLocked()
 		e.cancel()
 		if e.status.State != Stopping {
 			e.status.State = Stopping
@@ -782,6 +793,7 @@ func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
 		}
 		r.err = result
 		e.active = false
+		e.retireDiagnosticAttemptLocked()
 		e.cancel()
 		if e.onIdle != nil && !handover && !e.exiting {
 			e.onIdle()
@@ -889,6 +901,7 @@ func (e *Engine) connect(ctx context.Context, cfg SessionConfig, b backend) (err
 			return nil, false
 		}
 		e.mu.Lock()
+		e.retireDiagnosticAttemptLocked()
 		e.status.Attempt++
 		e.mu.Unlock()
 		if err := e.maintenanceBarrier(); err != nil {
@@ -901,7 +914,7 @@ func (e *Engine) connect(ctx context.Context, cfg SessionConfig, b backend) (err
 		}
 		if err == nil {
 			if ctx.Err() == nil {
-				e.transition(Connected, nil)
+				e.connectSession(s)
 			}
 			err = e.serve(ctx, s)
 			if err == nil && ctx.Err() == nil {
@@ -944,10 +957,13 @@ func (e *Engine) connect(ctx context.Context, cfg SessionConfig, b backend) (err
 func (e *Engine) serve(ctx context.Context, s session) error {
 	p, ok := s.(persistentSession)
 	if !ok {
-		return s.Wait(ctx)
+		err := s.Wait(ctx)
+		e.retireDiagnosticAttempt()
+		return err
 	}
 	for {
 		err := s.Wait(ctx)
+		e.retireDiagnosticAttempt()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -961,6 +977,7 @@ func (e *Engine) serve(ctx context.Context, s session) error {
 				return waitErr
 			}
 			e.mu.Lock()
+			e.retireDiagnosticAttemptLocked()
 			e.status.Attempt++
 			e.mu.Unlock()
 			if err := e.maintenanceBarrier(); err != nil {
@@ -975,7 +992,7 @@ func (e *Engine) serve(ctx context.Context, s session) error {
 				err = fault("transport_unavailable", true)
 			}
 			if err == nil {
-				e.transition(Connected, nil)
+				e.connectSession(s)
 				break
 			}
 			// Failures of the tunnel itself are recovered by close and reopen.

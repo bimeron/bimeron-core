@@ -40,7 +40,7 @@ func (s *Server) serveUDP(ctx context.Context, control net.Conn, host string, po
 		return
 	}
 
-	direct, err := net.ListenPacket("udp", ":0")
+	direct, err := net.ListenPacket("udp", s.directUDPBind)
 	if err != nil {
 		defer guard.CloseOnExit(func() { _ = upstream.Close() })
 		_ = reply(control, 1)

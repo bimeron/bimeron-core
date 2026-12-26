@@ -17,6 +17,7 @@ import (
 
 func start(t *testing.T, s *Server) (string, context.CancelFunc, <-chan error) {
 	t.Helper()
+	s.directUDPBind = "127.0.0.1:0"
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

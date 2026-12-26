@@ -301,8 +301,12 @@ func TestSSHAuthLegacyStart(t *testing.T) {
 	s := NewServer(e)
 	ctx := context.Background()
 	caps := s.dispatch(ctx, Request{Version: Version, Command: "capabilities"})
-	if caps.Capabilities == nil || caps.Capabilities.SSHOperation != 1 {
-		t.Fatal("missing capability")
+	want := 0
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		want = 1
+	}
+	if caps.Capabilities == nil || caps.Capabilities.SSHOperation != want {
+		t.Fatalf("unexpected SSH operation capability on %s: %+v", runtime.GOOS, caps.Capabilities)
 	}
 	s.load = func(string) (core.SessionConfig, error) { return core.SessionConfig{}, nil }
 	path, err := filepath.Abs("fake.conf")

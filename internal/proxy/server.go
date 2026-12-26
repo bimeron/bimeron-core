@@ -93,6 +93,8 @@ type Server struct {
 	Auth *socksauth.Credentials
 	// idle and halfIdle override the relay idle limits in tests.
 	idle, halfIdle time.Duration
+	// directUDPBind restricts the Direct socket to loopback in offline tests.
+	directUDPBind string
 }
 
 // Serve owns the listener and closes every client on cancellation. Only loopback

@@ -5,6 +5,8 @@ public enum NEProviderStopReason { case userInitiated }
 open class NEPacketTunnelProvider {
     public init() {}
     public var protocolConfiguration: Any?
+    public let settingsReady = DispatchSemaphore(value: 0)
+    public var finishSettings: ((Error?) -> Void)?
     public let packetFlow = PacketFlow()
 
     open func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {}
@@ -12,14 +14,15 @@ open class NEPacketTunnelProvider {
     open func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {}
 
     public func setTunnelNetworkSettings(_ settings: NEPacketTunnelNetworkSettings, completion: @escaping (Error?) -> Void) {
-        // Leave startup pending so the harness can drive an explicit stop.
+        finishSettings = completion
+        settingsReady.signal()
     }
 
     public func cancelTunnelWithError(_ error: Error) { fatalError("Unexpected tunnel cancellation") }
 }
 
 public final class PacketFlow {
-    public func readPackets(_ callback: ([Data], [NSNumber]) -> Void) { fatalError("Unexpected packet read") }
+    public func readPackets(_ callback: ([Data], [NSNumber]) -> Void) {  }
     public func writePackets(_ packets: [Data], withProtocols: [NSNumber]) -> Bool { fatalError("Unexpected packet write") }
 }
 
@@ -50,7 +53,8 @@ public struct NEIPv4Route { public static func `default`() -> Self { Self() } }
 public struct NEIPv6Route { public static func `default`() -> Self { Self() } }
 
 public final class NEDNSSettings {
-    public init(servers: [String]) {}
+    public let servers: [String]
+    public init(servers: [String]) { self.servers = servers }
     public var matchDomains: [String]?
     public var matchDomainsNoSearch = false
 }
