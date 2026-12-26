@@ -184,6 +184,20 @@ readiness pipe; administrators can connect to it but cannot add instances.
 The repair broker runs elevated and serves its pipe through the
 Administrators entry; the caller that launched it can only connect.
 
+### Windows service startup
+
+Installation grants the service owner's SID only `SERVICE_START` in addition
+to existing rights. The service keeps its configured start mode. Desktop
+can run `bimeron service start` without elevation. Core verifies the caller
+against the registered LocalSystem service path and owner before starting it.
+Stopping, replacing and removing the service still require elevation.
+
+Exit code 78 means the verified owner could query the configuration but
+could not open the service for start. Offer an explicit elevated repair once.
+Never retry elevation automatically. After readiness, repair adds the same
+permission to older installations, including after a binary replacement.
+An explicit start denial blocks the grant.
+
 ### Windows service pipe
 
 1. Connect to `\\.\pipe\Bimeron.Core.Service` with identification or anonymous
