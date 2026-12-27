@@ -8,6 +8,15 @@ export BUNDLE_ID="${BUNDLE_ID:-com.noob-rp.bimeron}"
 export TEAM_ID="${TEAM_ID:-}"
 export APPLE_EXTENSION_KIND="${APPLE_EXTENSION_KIND:-system-extension}"
 case "$APPLE_EXTENSION_KIND" in app-extension|system-extension) ;; *) exit 1 ;; esac
+if test "${APPLE_DEV_STOP_ACK:-0}" = 1; then
+    case "$APPLE_EXTENSION_KIND:${BIMERON_VERSION:-}" in
+        app-extension:*-dev) ;;
+        *) echo "Stop ACK requires a development app extension" >&2; exit 1 ;;
+    esac
+fi
+if test "${BIMERON_LOCAL_PROMPT_TRANSPORT:-0}" = 1; then
+    test "${APPLE_DEV_STOP_ACK:-0}" = 1
+fi
 case "$(uname -m)" in arm64) APPLE_HOST_ARCH=arm64 ;; x86_64) APPLE_HOST_ARCH=amd64 ;; *) echo 'Unsupported Mac architecture' >&2; exit 1 ;; esac
 export APPLE_ARCH="${APPLE_ARCH:-$APPLE_HOST_ARCH}"
 case "$APPLE_ARCH" in arm64) APPLE_CLANG_ARCH=arm64 ;; amd64) APPLE_CLANG_ARCH=x86_64 ;; *) echo 'Unsupported target Mac architecture' >&2; exit 1 ;; esac
@@ -100,9 +109,12 @@ for bundle in "$APP" "$EXT"; do
 done
 SDK=$(xcrun --sdk macosx --show-sdk-path)
 if test "$APPLE_EXTENSION_KIND" = system-extension; then
-    swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" -module-name BimeronPacketTunnel -parse-as-library apple/Shared/ProfileStore.swift apple/PacketTunnel/PacketTunnelProvider.swift apple/PacketTunnel/system-main.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework Network -framework Security -framework Foundation -o "$EXT/MacOS/BimeronPacketTunnel"
+    swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" -module-name BimeronPacketTunnel -parse-as-library apple/Shared/ProfileStore.swift apple/Shared/GeoDataSnapshot.swift apple/PacketTunnel/GeoDataCache.swift apple/PacketTunnel/StopAck.swift apple/PacketTunnel/PromptChannel.swift apple/PacketTunnel/ProviderNetworkEvidence.swift apple/PacketTunnel/PacketTunnelProvider.swift apple/PacketTunnel/system-main.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework Network -framework Security -framework Foundation -o "$EXT/MacOS/BimeronPacketTunnel"
 else
-    swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" -module-name BimeronPacketTunnel -application-extension -parse-as-library apple/Shared/ProfileStore.swift apple/PacketTunnel/PacketTunnelProvider.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework Network -framework Security -framework Foundation -Xlinker -e -Xlinker _NSExtensionMain -o "$EXT/MacOS/BimeronPacketTunnel"
+    set --
+    if test "${APPLE_DEV_STOP_ACK:-0}" = 1; then set -- -D BIMERON_DEV_APPEX; fi
+    if test "${BIMERON_LOCAL_PROMPT_TRANSPORT:-0}" = 1; then set -- "$@" -D BIMERON_LOCAL_PROMPT_TRANSPORT; fi
+    swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" -module-name BimeronPacketTunnel "$@" -application-extension -parse-as-library apple/Shared/ProfileStore.swift apple/Shared/GeoDataSnapshot.swift apple/PacketTunnel/GeoDataCache.swift apple/PacketTunnel/StopAck.swift apple/PacketTunnel/PromptChannel.swift apple/PacketTunnel/ProviderNetworkEvidence.swift apple/PacketTunnel/PacketTunnelProvider.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework Network -framework Security -framework Foundation -Xlinker -e -Xlinker _NSExtensionMain -o "$EXT/MacOS/BimeronPacketTunnel"
 fi
 swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" apple/Shared/ProfileStore.swift apple/Control/SystemActivation.swift apple/Control/main.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework SystemExtensions -framework Security -framework Foundation -o "$APP/MacOS/BimeronControl"
 clang -target "$APPLE_TARGET" -isysroot "$SDK" -I "$APPLE_BUILD_DIR/bridge" apple/Tests/bridge.c "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -lpthread -framework CoreFoundation -framework Security -framework Foundation -o "$APPLE_BUILD_DIR/bridge-test"

@@ -54,6 +54,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "xray-admit":
+		return xrayAdmit(args[1:], os.Stdin, os.Stdout)
 	case "subscription":
 		return subscriptionCommand(args[1:])
 	case "help", "-h", "-help", "--help":
