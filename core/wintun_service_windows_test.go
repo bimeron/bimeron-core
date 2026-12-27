@@ -6,7 +6,48 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestWintunCloseRequiresExactDeviceTransition(t *testing.T) {
+	a := ownedWintun{guid: windows.GUID{Data1: 1}, luid: 123}
+	live := windows.MibIfRow2{InterfaceGuid: a.guid, InterfaceLuid: a.luid, InterfaceIndex: 11, OperStatus: windows.IfOperStatusDown}
+	for _, tt := range []struct {
+		name    string
+		change  func(*windows.MibIfRow2)
+		present bool
+		err     error
+		want    bool
+	}{
+		{"gone with cached row", nil, false, nil, true},
+		{"still present but down", nil, true, nil, false},
+		{"unknown device", nil, false, windows.ERROR_ACCESS_DENIED, false},
+		{"reused LUID", func(r *windows.MibIfRow2) { r.InterfaceGuid.Data1++ }, false, nil, false},
+		{"changed LUID", func(r *windows.MibIfRow2) { r.InterfaceLuid++ }, false, nil, false},
+		{"still up", func(r *windows.MibIfRow2) { r.OperStatus = windows.IfOperStatusUp }, false, nil, false},
+		{"unknown state", func(r *windows.MibIfRow2) { r.OperStatus = windows.IfOperStatusUnknown }, false, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lookup := func(guid windows.GUID) (bool, error) {
+				if guid != a.guid {
+					t.Fatal("wrong device")
+				}
+				return tt.present, tt.err
+			}
+			row := live
+			if tt.change != nil {
+				tt.change(&row)
+			}
+			if got := a.confirmDevice(&row, false, lookup); got != tt.want {
+				t.Fatalf("confirmed removal = %t, want %t", got, tt.want)
+			}
+			if got := a.confirmDevice(&row, true, lookup); got != (tt.present && tt.err == nil) {
+				t.Fatalf("confirmed live device = %t", got)
+			}
+		})
+	}
+}
 
 func TestWintunEnteringPrecreateUsesIdleEdge(t *testing.T) {
 	for _, active := range []bool{false, true} {
