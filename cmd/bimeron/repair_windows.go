@@ -3,28 +3,32 @@
 package main
 
 import (
-	"bimeron/internal/control"
-	"bimeron/internal/killswitch"
-	"bimeron/internal/windowsnet"
 	"context"
 	"crypto/sha256"
-
+	"debug/pe"
 	"errors"
 	"fmt"
-	"github.com/Microsoft/go-winio"
-	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/svc"
-	"golang.org/x/sys/windows/svc/mgr"
-
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"bimeron/core"
+	"bimeron/internal/control"
+	"bimeron/internal/killswitch"
+	"bimeron/internal/windowsnet"
+	"bimeron/internal/winres"
+	"bimeron/release"
+	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
 )
 
 type windowsRepairBackend struct {
 	observedStopped bool
+	network         *windowsRepairNetwork
 	dllDamaged      bool
 	damaged         bool
 	owner           string
@@ -74,7 +78,8 @@ func (b *windowsRepairBackend) Close() {
 	b.unlock()
 }
 func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, error) {
-	if b.service != nil {
+	registered := b.service != nil
+	if registered {
 		b.service.Close()
 		b.service = nil
 	}
@@ -91,6 +96,9 @@ func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, 
 	}
 	s, err := b.manager.OpenService(serviceName)
 	if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
+		if registered {
+			return repairObservation{}, fmt.Errorf("service disappeared during repair")
+		}
 		if found, e := b.inspectDeveloper(ctx); e != nil {
 			return repairObservation{}, e
 		} else if found {
@@ -142,13 +150,16 @@ func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, 
 			} else if !os.IsNotExist(e) {
 				return repairObservation{}, e
 			}
+			if err := checkWindowsRepairVersion(argv[0], core.GetBuildInfo().Version); err != nil {
+				return repairObservation{}, err
+			}
 			if err := repairWindowsConflictGate(ctx, b.owner); err != nil {
 				return repairObservation{}, err
 			}
 			if statusBefore.ProcessId != 0 {
 				return repairObservation{}, fmt.Errorf("service exit unconfirmed")
 			}
-			pending, e := repairWindowsCleanupPending(ctx)
+			pending, e := b.observeNetwork(ctx)
 			if e != nil {
 				return repairObservation{}, e
 			}
@@ -172,7 +183,7 @@ func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, 
 		} else if found {
 			return repairObservation{}, fmt.Errorf("legacy developer identity unavailable; live daemon not adopted")
 		}
-		pending, pendingErr := repairWindowsCleanupPending(ctx)
+		pending, pendingErr := b.observeNetwork(ctx)
 		if pendingErr != nil {
 			return repairObservation{}, pendingErr
 		}
@@ -181,33 +192,43 @@ func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, 
 	if status.State != svc.Running {
 		return repairObservation{}, fmt.Errorf("service transition in progress")
 	}
+	if b.network != nil {
+		return repairObservation{}, fmt.Errorf("service restarted during repair")
+	}
 	differs, digestErr := repairPayloadDiffers(argv[0])
 	if digestErr != nil {
 		return repairObservation{}, digestErr
 	}
-	if differs {
-		b.damaged = true
-		return repairObservation{Owned: true, ReplacementRequired: true, Unresponsive: true}, nil
-	}
-	if b.dllDamaged {
-		return repairObservation{Owned: true, ReplacementRequired: true}, nil
+	if differs || b.dllDamaged {
+		if err := checkWindowsRepairVersion(argv[0], core.GetBuildInfo().Version); err != nil {
+			return repairObservation{}, err
+		}
+		b.damaged = differs
+		return windowsRepairStopPlan(filepath.Dir(argv[0]), true)
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	hello, helloErr := b.callReadiness(probe, control.Request{Command: "hello"})
 	if helloErr == nil || hello.Version != 0 {
 		if err = validateRepairHello(hello); err != nil {
-			return repairObservation{Owned: true, ReplacementRequired: true}, nil
+			return windowsRepairStopPlan(filepath.Dir(argv[0]), true)
 		}
 	}
-	err = b.readyOnce(probe)
-	return repairObservation{Owned: true, Unresponsive: err != nil}, nil
+	if err = b.readyOnce(probe); err != nil {
+		return windowsRepairStopPlan(filepath.Dir(argv[0]), false)
+	}
+	return repairObservation{Owned: true}, nil
 }
 func (b *windowsRepairBackend) Install(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := repairWindowsConflictGate(ctx, b.owner); err != nil {
+	release, err := windowsnet.BeginInstallationTransaction()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := checkWindowsRepairEndpoints(ctx, b.owner); err != nil {
 		return err
 	}
 	return serviceCommandForOwner([]string{"install"}, b.owner)
@@ -223,8 +244,15 @@ func (b *windowsRepairBackend) Stop(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if before.ProcessId == 0 {
+	if before.State != svc.Running || before.ProcessId == 0 {
 		return fmt.Errorf("service process identity unavailable")
+	}
+	dir, err := serviceInstallDir()
+	if err != nil {
+		return err
+	}
+	if err = checkWindowsRepairHold(dir); err != nil {
+		return err
 	}
 	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, before.ProcessId)
 	if err != nil {
@@ -242,13 +270,15 @@ func (b *windowsRepairBackend) Stop(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if status.State == svc.Stopped {
-
+		if status.State == svc.Stopped && status.ProcessId == 0 {
+			// SCM may publish Stopped while the service process is still exiting.
 			result, err := windows.WaitForSingleObject(process, 0)
-			if err != nil || result != windows.WAIT_OBJECT_0 {
+			if err != nil || (result != windows.WAIT_OBJECT_0 && result != uint32(windows.WAIT_TIMEOUT)) {
 				return fmt.Errorf("service process has not exited")
 			}
-			return b.CleanupProven(ctx)
+			if result == windows.WAIT_OBJECT_0 {
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -257,6 +287,15 @@ func (b *windowsRepairBackend) Stop(ctx context.Context) error {
 		}
 	}
 }
+
+// Rollback never enters interactive recovery. Keep the clean-exit requirement.
+func (b *windowsRepairBackend) stopAndConfirm(ctx context.Context) error {
+	if err := b.Stop(ctx); err != nil {
+		return err
+	}
+	return b.CleanupProven(ctx)
+}
+
 func (b *windowsRepairBackend) CleanupProven(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -274,6 +313,14 @@ func (b *windowsRepairBackend) CleanupProven(ctx context.Context) error {
 	return nil
 }
 func (b *windowsRepairBackend) Recover(ctx context.Context) error {
+	if b.network == nil {
+		return fmt.Errorf("network cleanup not inspected")
+	}
+	release, err := windowsnet.BeginInstallationTransaction()
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := b.validateIdentity(); err != nil {
 		return err
 	}
@@ -284,24 +331,43 @@ func (b *windowsRepairBackend) Recover(ctx context.Context) error {
 	if s.State != svc.Stopped || s.ProcessId != 0 {
 		return fmt.Errorf("service exit unconfirmed")
 	}
-	if err := repairWindowsConflictGate(ctx, b.owner); err != nil {
+	if err := checkWindowsRepairEndpoints(ctx, b.owner); err != nil {
 		return err
 	}
-	release, err := windowsnet.Acquire()
-	if err != nil {
+	if _, err = b.observeNetwork(ctx); err != nil {
 		return err
 	}
-	defer release()
 	if err = windowsnet.Recover(ctx); err != nil {
 		return err
 	}
 	if err = windowsnet.RecoverIKEv2DNS(ctx); err != nil {
 		return err
 	}
-	if err = killswitch.Recover(); err != nil {
+	pending, err := windowsnet.RestoreNetworkPending(ctx)
+	if err != nil {
 		return err
 	}
-	pending, err := repairWindowsCleanupPending(ctx)
+	if pending {
+		return fmt.Errorf("network cleanup unconfirmed")
+	}
+	if b.network.generation != "" {
+		if err = b.validateIdentity(); err != nil {
+			return err
+		}
+		if s, err = b.service.Query(); err != nil || s.State != svc.Stopped || s.ProcessId != 0 {
+			return fmt.Errorf("service exit unconfirmed")
+		}
+		if err = checkWindowsRepairHold(b.network.dir); err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if err = killswitch.RecoverGeneration(b.network.generation); err != nil {
+			return err
+		}
+	}
+	pending, err = killswitch.Pending()
 	if err != nil {
 		return err
 	}
@@ -328,6 +394,13 @@ func (b *windowsRepairBackend) Start(ctx context.Context) error {
 	if err := repairWindowsConflictGate(ctx, b.owner); err != nil {
 		return err
 	}
+	dir, err := serviceInstallDir()
+	if err != nil {
+		return err
+	}
+	if err := checkWindowsRepairHold(dir); err != nil {
+		return err
+	}
 	return b.service.Start()
 }
 func (b *windowsRepairBackend) readyOnce(ctx context.Context) error {
@@ -346,7 +419,7 @@ func (b *windowsRepairBackend) Rollback(ctx context.Context) error {
 		return err
 	}
 	if s.State != svc.Stopped {
-		if err = b.Stop(ctx); err != nil {
+		if err = b.stopAndConfirm(ctx); err != nil {
 			return err
 		}
 	}
@@ -398,8 +471,15 @@ func (b *windowsRepairBackend) Replace(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
-	if b.observedStopped && current.State != svc.Stopped {
+	if !b.observedStopped || current.State != svc.Stopped || current.ProcessId != 0 {
 		return fmt.Errorf("service state changed before replacement")
+	}
+	dir, err := serviceInstallDir()
+	if err != nil {
+		return err
+	}
+	if err := checkWindowsRepairTarget(dir); err != nil {
+		return err
 	}
 	source, err := protectedSelfUpdate()
 	if err != nil {
@@ -410,20 +490,7 @@ func (b *windowsRepairBackend) Replace(ctx context.Context) (result error) {
 		b.imageUnlock = nil
 	}
 	if b.dllDamaged {
-		status, err := b.service.Query()
-		if err != nil {
-			return err
-		}
-		if status.State != svc.Stopped {
-			if err = b.Stop(ctx); err != nil {
-				return err
-			}
-		}
-		root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
-		if err != nil {
-			return err
-		}
-		finalize, err := stageRepairDLL(ctx, filepath.Join(root, "Bimeron Core", "wintun.dll"))
+		finalize, err := stageRepairDLL(ctx, filepath.Join(dir, "wintun.dll"))
 		if err != nil {
 			return err
 		}
@@ -436,18 +503,14 @@ func (b *windowsRepairBackend) Replace(ctx context.Context) (result error) {
 					return err
 				}
 				if state.State != svc.Stopped {
-					return b.Stop(cleanup)
+					return b.stopAndConfirm(cleanup)
 				}
 				return nil
 			})
 		}()
 	}
 	if b.damaged {
-		root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
-		if err != nil {
-			return err
-		}
-		return repairDamagedPayload(ctx, filepath.Join(root, "Bimeron Core", "bimeron.exe"), copyServiceFile, func(ctx context.Context) error {
+		return repairDamagedPayload(ctx, filepath.Join(dir, "bimeron.exe"), copyServiceFile, func(ctx context.Context) error {
 			if err := b.Start(ctx); err != nil {
 				return err
 			}
@@ -460,7 +523,7 @@ func (b *windowsRepairBackend) Replace(ctx context.Context) (result error) {
 			if s.State == svc.Stopped {
 				return nil
 			}
-			return b.Stop(ctx)
+			return b.stopAndConfirm(ctx)
 		})
 	}
 	return updateWindowsServiceMode(ctx, b.service, source, true)
@@ -472,6 +535,10 @@ func repairWindowsConflictGate(ctx context.Context, owner string) error {
 		return err
 	}
 	defer release()
+	return checkWindowsRepairEndpoints(ctx, owner)
+}
+
+func checkWindowsRepairEndpoints(ctx context.Context, owner string) error {
 	probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	digest := sha256.Sum256([]byte(owner))
@@ -497,7 +564,7 @@ func repairWindowsConflictGate(ctx context.Context, owner string) error {
 // windowsServiceExitClean reports whether a stopped service status proves that
 // the last service process, if any, exited cleanly. ERROR_SERVICE_NEVER_STARTED
 // means no service process has run since boot, so this boot left no runtime
-// state behind; persistent leftovers are detected by repairWindowsCleanupPending.
+// state behind. The broker still inspects persistent network state.
 func windowsServiceExitClean(s svc.Status) bool {
 	if s.Win32ExitCode == uint32(windows.ERROR_SERVICE_NEVER_STARTED) {
 		return s.ServiceSpecificExitCode == 0
@@ -515,13 +582,115 @@ func stoppedWindowsRepairObservation(status svc.Status, pending, replacement boo
 		CleanupRequired: pending || !windowsServiceExitClean(status)}, nil
 }
 
-func repairWindowsCleanupPending(ctx context.Context) (bool, error) {
+func windowsRepairStopPlan(dir string, replace bool) (repairObservation, error) {
+	if err := checkWindowsRepairHold(dir); err != nil {
+		return repairObservation{}, err
+	}
+	return repairObservation{Owned: true, Unresponsive: true, ReplacementRequired: replace, ReinspectAfterStop: true}, nil
+}
+
+func checkWindowsRepairTarget(dir string) error {
+	if err := checkWindowsRepairHold(dir); err != nil {
+		return err
+	}
+	return checkWindowsRepairVersion(filepath.Join(dir, "bimeron.exe"), core.GetBuildInfo().Version)
+}
+
+// Inspect VERSIONINFO without executing a potentially damaged service image.
+// A missing file or an invalid PE header still needs payload repair.
+func checkWindowsRepairVersion(path, broker string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("installed service is not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	image, err := pe.NewFile(f)
+	if err != nil {
+		return nil
+	}
+	resources, err := winres.Read(image)
+	if err != nil {
+		return fmt.Errorf("installed service version unconfirmed: %w", err)
+	}
+	for _, resource := range resources {
+		if resource.Type != winres.TypeVersion || resource.ID != winres.VersionID {
+			continue
+		}
+		info, err := winres.ParseVersionInfo(resource.Data)
+		if err != nil {
+			return err
+		}
+		return checkWindowsRepairOrder(info.Strings["ProductVersion"], broker)
+	}
+	return fmt.Errorf("installed service version unconfirmed")
+}
+
+func checkWindowsRepairOrder(installed, broker string) error {
+	order, err := release.CompareVersions(installed, broker)
+	if err != nil || order > 0 {
+		return fmt.Errorf("installed service version requires reconciliation")
+	}
+	return nil
+}
+
+// An unreadable, incomplete or malformed update record cannot authorize ordinary
+// repair to lift persistent protection. Only absence is conclusive here.
+func checkWindowsRepairHold(dir string) error {
+	for _, name := range []string{updateHoldFile, updateHoldFile + ".new"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			return fmt.Errorf("update protection requires reconciliation")
+		}
+	}
+	return nil
+}
+
+type windowsRepairNetwork struct {
+	dir, generation string
+	dns             bool
+}
+
+func (b *windowsRepairBackend) observeNetwork(ctx context.Context) (bool, error) {
+	dir, err := serviceInstallDir()
+	if err != nil {
+		return false, err
+	}
+	if err := checkWindowsRepairHold(dir); err != nil {
+		return false, err
+	}
+	current := windowsRepairNetwork{dir: dir}
 	pending, err := killswitch.Pending()
 	if err != nil {
 		return false, err
 	}
-	dns, err := windowsnet.RecoveryPending(ctx)
-	return pending || dns, err
+	if pending {
+		current.generation, err = killswitch.FilterGeneration()
+		if err != nil {
+			return false, err
+		}
+	}
+	current.dns, err = windowsnet.RecoveryPending(ctx)
+	if err != nil {
+		return false, err
+	}
+	return b.recordNetwork(current)
+}
+
+func (b *windowsRepairBackend) recordNetwork(current windowsRepairNetwork) (bool, error) {
+	if b.network != nil && *b.network != current {
+		return false, fmt.Errorf("network cleanup evidence changed")
+	}
+	b.network = &current
+	return current.generation != "" || current.dns, nil
 }
 
 func (b *windowsRepairBackend) inspectDeveloper(ctx context.Context) (bool, error) {

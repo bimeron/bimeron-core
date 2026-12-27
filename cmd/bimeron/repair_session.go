@@ -23,6 +23,7 @@ type repairBackend interface {
 type repairObservation struct {
 	Missing, Stopped, Owned, Unresponsive, CleanupRequired bool
 	ReplacementRequired                                    bool
+	ReinspectAfterStop                                     bool
 }
 type repairConsent struct{ Disruption, NetworkRecovery bool }
 type repairStage string
@@ -77,10 +78,14 @@ func runRepairWithConsent(ctx context.Context, b repairBackend, consent repairCo
 			}
 		}
 	}
+	stopped := false
 	for {
 		granted := false
 		if err := step("inspect", func(ctx context.Context) (err error) { observation, err = b.Inspect(ctx); return }); err != nil {
 			return err
+		}
+		if stopped && (!observation.Stopped || observation.Unresponsive) {
+			return errors.New("service state changed after repair stop")
 		}
 		if (observation.Unresponsive || observation.CleanupRequired) && !observation.Owned {
 			return errors.New("repair mutation ownership unproven")
@@ -123,22 +128,31 @@ func runRepairWithConsent(ctx context.Context, b repairBackend, consent repairCo
 		}
 		// Consent may take a minute. Rebuild the plan from fresh ownership/state;
 		// a service that became healthy must not be stopped using stale evidence.
-		if !granted {
-			break
+		if granted {
+			continue
 		}
-	}
-	if observation.Unresponsive {
-		if err := step("stop", b.Stop); err != nil {
-			return err
+		if observation.Unresponsive {
+			if err := step("stop", b.Stop); err != nil {
+				return err
+			}
+			// Windows confirms process exit first. A failed cleanup exit code
+			// or persistent filters require a separate recovery decision.
+			if observation.ReinspectAfterStop {
+				stopped = true
+				continue
+			}
+			if err := step("confirm-cleanup", b.CleanupProven); err != nil {
+				return err
+			}
 		}
-		if err := step("confirm-cleanup", b.CleanupProven); err != nil {
-			return err
-		}
+		break
 	}
 	if observation.CleanupRequired {
 		if err := step("recover", b.Recover); err != nil {
 			return err
 		}
+	}
+	if stopped || observation.CleanupRequired {
 		if err := step("confirm-cleanup", b.CleanupProven); err != nil {
 			return err
 		}

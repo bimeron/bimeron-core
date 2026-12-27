@@ -397,6 +397,18 @@ func parseWindowsUpdateAction(args []string) (updateExpectation, bool, error) {
 }
 
 func serviceCommand(args []string) error { return serviceCommandForOwner(args, "") }
+
+func prepareWindowsServiceInstall(dir string, repair bool) error {
+	// An interrupted uninstall may have removed only the SCM registration.
+	// Ordinary repair cannot discard an update hold or downgrade its payload.
+	if repair {
+		if err := checkWindowsRepairTarget(dir); err != nil {
+			return err
+		}
+	}
+	return removeServiceFiles(dir)
+}
+
 func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: bimeron service install [-automatic] | update -source <absolute-path> -version <version> -sha256 <executable-sha256> | describe | start | stop | status | uninstall")
@@ -504,7 +516,7 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		}
 		// No service is registered, so installed files and the event source
 		// can only be leftovers of an interrupted install or uninstall.
-		if err = removeServiceFiles(dir); err != nil {
+		if err = prepareWindowsServiceInstall(dir, authenticatedOwner != ""); err != nil {
 			return fmt.Errorf("cannot remove files left by a previous installation: %w", err)
 		}
 		if err = eventlog.Remove(serviceName); err != nil && !errors.Is(err, fs.ErrNotExist) {
