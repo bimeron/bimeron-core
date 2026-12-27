@@ -23,6 +23,53 @@ func (f *interruptedWindowsRepair) Stop(ctx context.Context) error {
 	return f.repairFake.Stop(ctx)
 }
 
+func (f *interruptedWindowsRepair) Install(ctx context.Context) error {
+	f.observation = f.after
+	return f.repairFake.Install(ctx)
+}
+
+func TestWindowsRepairRechecksAfterInstall(t *testing.T) {
+	stopped := repairObservation{Owned: true, Stopped: true}
+	residual := repairObservation{Owned: true, Stopped: true, CleanupRequired: true}
+	for _, tc := range []struct {
+		name  string
+		after repairObservation
+		fail  string
+		want  []string
+	}{
+		{"clean", stopped, "", []string{"inspect", "install", "inspect", "cleanup", "start", "ready"}},
+		{"residual", residual, "", []string{"inspect", "install", "inspect", "network-recovery", "inspect", "recover", "cleanup", "start", "ready"}},
+		{"declined", residual, "deny", []string{"inspect", "install", "inspect", "network-recovery", "rollback"}},
+		{"canceled", residual, "cancel", []string{"inspect", "install", "inspect", "network-recovery", "rollback"}},
+		{"changed during consent", residual, "changed", []string{"inspect", "install", "inspect", "network-recovery", "inspect", "rollback"}},
+		{"recovery failed", residual, "recover", []string{"inspect", "install", "inspect", "network-recovery", "inspect", "recover", "rollback"}},
+		{"lost registration", repairObservation{Missing: true}, "lost", []string{"inspect", "install", "inspect", "rollback"}},
+		{"foreign service", repairObservation{Stopped: true}, "foreign", []string{"inspect", "install", "inspect", "rollback"}},
+		{"other payload", repairObservation{Owned: true, Stopped: true, ReplacementRequired: true}, "payload", []string{"inspect", "install", "inspect", "rollback"}},
+		{"failed start", stopped, "start", []string{"inspect", "install", "inspect", "cleanup", "start", "rollback"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &interruptedWindowsRepair{after: tc.after}
+			f.observation = repairObservation{Missing: true, ReinspectStopped: true}
+			f.fail = tc.fail
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			err := runRepairWithConsent(ctx, f, repairConsent{}, nil, func(_ context.Context, kind string) (bool, error) {
+				switch tc.fail {
+				case "changed":
+					f.observation = repairObservation{Owned: true}
+				case "cancel":
+					cancel()
+				}
+				return tc.fail != "deny", f.call(kind)
+			})
+			if (err != nil) != (tc.fail != "") || !reflect.DeepEqual(f.calls, tc.want) {
+				t.Fatalf("calls %v, error %v, want %v", f.calls, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestWindowsRepairRechecksAfterExit(t *testing.T) {
 	stopped := repairObservation{Owned: true, Stopped: true, CleanupRequired: true}
 	for _, tc := range []struct {
@@ -41,10 +88,10 @@ func TestWindowsRepairRechecksAfterExit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &interruptedWindowsRepair{after: tc.after}
-			f.observation = repairObservation{Owned: true, Unresponsive: true, ReinspectAfterStop: true}
+			f.observation = repairObservation{Owned: true, Unresponsive: true, ReinspectStopped: true}
 			err := runRepairWithConsent(context.Background(), f, repairConsent{Disruption: true}, nil, func(_ context.Context, kind string) (bool, error) {
 				if tc.changed {
-					f.observation = repairObservation{Owned: true, Unresponsive: true, ReinspectAfterStop: true}
+					f.observation = repairObservation{Owned: true, Unresponsive: true, ReinspectStopped: true}
 				}
 				return tc.allow, f.call(kind)
 			})
@@ -93,6 +140,39 @@ func TestWindowsRepairMissingRegistration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWindowsRepairRollbackKeepsChangedInstallation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bimeron.exe")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copyServiceFile(self, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWindowsRollbackFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{updateHoldFile, updateHoldFile + ".new", "bimeron.exe"} {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte("changed"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkWindowsRollbackFiles(dir); err == nil {
+			t.Fatalf("rollback allowed with changed %s", name)
+		}
+		if data, err := os.ReadFile(file); err != nil || string(data) != "changed" {
+			t.Fatalf("modified %s during rollback preflight", name)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkWindowsRollbackFiles(dir); err == nil {
+		t.Fatal("rollback allowed after the installed image disappeared")
 	}
 }
 

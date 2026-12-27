@@ -457,6 +457,14 @@ Cleanup proof precedes replacement or start. Success still requires matching
 service identity, IPC version and instance in the readiness responses.
 Rollback keeps its strict clean-exit requirement.
 
+Manual service removal can also leave Windows filtering active. After
+installing a missing service, the broker verifies the new registration and
+inspects the stopped service before starting it. Residual protection requires
+the same network consent and fresh inspection. On denial, the broker leaves
+protection in place and rolls back only its own installation. Rollback checks
+the service identity, stopped state, image and update records again. It cannot
+stop a service started outside this repair.
+
 An update hold or its incomplete `.new` file blocks ordinary repair even if
 the record cannot be parsed or the service registration has disappeared.
 A `.stop` receipt alone does not represent a hold. Before replacing a

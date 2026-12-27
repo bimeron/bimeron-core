@@ -23,7 +23,7 @@ type repairBackend interface {
 type repairObservation struct {
 	Missing, Stopped, Owned, Unresponsive, CleanupRequired bool
 	ReplacementRequired                                    bool
-	ReinspectAfterStop                                     bool
+	ReinspectStopped                                       bool
 }
 type repairConsent struct{ Disruption, NetworkRecovery bool }
 type repairStage string
@@ -35,7 +35,7 @@ func runRepair(ctx context.Context, b repairBackend, consent repairConsent, emit
 	return runRepairWithConsent(ctx, b, consent, emit, nil)
 }
 
-func runRepairWithConsent(ctx context.Context, b repairBackend, consent repairConsent, emit func(repairStage), requestConsent func(context.Context, string) (bool, error)) error {
+func runRepairWithConsent(ctx context.Context, b repairBackend, consent repairConsent, emit func(repairStage), requestConsent func(context.Context, string) (bool, error)) (result error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	step := func(name repairStage, fn func(context.Context) error) error {
@@ -78,14 +78,27 @@ func runRepairWithConsent(ctx context.Context, b repairBackend, consent repairCo
 			}
 		}
 	}
-	stopped := false
+	installed, stopped := false, false
+	defer func() {
+		if !installed || result == nil {
+			return
+		}
+		// Consent or readiness may exhaust the transaction deadline. Keep
+		// rollback bounded and inside this same privileged process.
+		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer done()
+		if emit != nil {
+			emit("rollback")
+		}
+		result = errors.Join(result, b.Rollback(cleanup))
+	}()
 	for {
 		granted := false
 		if err := step("inspect", func(ctx context.Context) (err error) { observation, err = b.Inspect(ctx); return }); err != nil {
 			return err
 		}
-		if stopped && (!observation.Stopped || observation.Unresponsive) {
-			return errors.New("service state changed after repair stop")
+		if stopped && (!observation.Stopped || observation.Unresponsive || (installed && observation.ReplacementRequired)) {
+			return errors.New("stopped service changed during repair")
 		}
 		if (observation.Unresponsive || observation.CleanupRequired) && !observation.Owned {
 			return errors.New("repair mutation ownership unproven")
@@ -131,13 +144,27 @@ func runRepairWithConsent(ctx context.Context, b repairBackend, consent repairCo
 		if granted {
 			continue
 		}
-		if observation.Unresponsive {
+		if observation.Missing {
+			if err := step("install", func(ctx context.Context) error {
+				err := b.Install(ctx)
+				installed = err == nil
+				return err
+			}); err != nil {
+				return err
+			}
+			// A manual uninstall can leave persistent protection behind.
+			// Inspect it only after establishing the new service's ownership.
+			if observation.ReinspectStopped {
+				stopped = true
+				continue
+			}
+		} else if observation.Unresponsive {
 			if err := step("stop", b.Stop); err != nil {
 				return err
 			}
 			// Windows confirms process exit first. A failed cleanup exit code
 			// or persistent filters require a separate recovery decision.
-			if observation.ReinspectAfterStop {
+			if observation.ReinspectStopped {
 				stopped = true
 				continue
 			}
@@ -176,32 +203,13 @@ func runRepairWithConsent(ctx context.Context, b repairBackend, consent repairCo
 		}
 		return nil
 	}
-	installed := false
-	rollback := func(cause error) error {
-		if !installed {
-			return cause
-		}
-		// Reserve a separate bounded cleanup window even if readiness exhausted the
-		// transaction deadline. Rollback remains inside this same privileged process.
-		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer done()
-		if emit != nil {
-			emit("rollback")
-		}
-		return errors.Join(cause, b.Rollback(cleanup))
-	}
-	if observation.Missing {
-		if err := step("install", func(ctx context.Context) error { err := b.Install(ctx); installed = err == nil; return err }); err != nil {
-			return rollback(err)
-		}
-	}
-	if observation.Missing || observation.Stopped || observation.Unresponsive || observation.CleanupRequired || observation.ReplacementRequired {
+	if installed || observation.Stopped || observation.Unresponsive || observation.CleanupRequired {
 		if err := step("start", b.Start); err != nil {
-			return rollback(err)
+			return err
 		}
 	}
 	if err := step("verify", b.Ready); err != nil {
-		return rollback(err)
+		return err
 	}
 	if emit != nil {
 		emit("ready")

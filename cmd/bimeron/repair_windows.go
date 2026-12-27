@@ -37,6 +37,7 @@ type windowsRepairBackend struct {
 	unlock          func()
 	imageUnlock     func()
 	recovered       bool
+	started         bool
 	session         uint32
 }
 
@@ -70,23 +71,18 @@ func (b *windowsRepairBackend) Close() {
 	if b.service != nil {
 		b.service.Close()
 	}
-	if b.imageUnlock != nil {
-		b.imageUnlock()
-		b.imageUnlock = nil
-	}
+	b.releaseImage()
 	b.manager.Disconnect()
 	b.unlock()
 }
-func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, error) {
-	registered := b.service != nil
-	if registered {
-		b.service.Close()
-		b.service = nil
-	}
+func (b *windowsRepairBackend) releaseImage() {
 	if b.imageUnlock != nil {
 		b.imageUnlock()
 		b.imageUnlock = nil
 	}
+}
+func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, error) {
+	b.releaseImage()
 	b.recovered = false
 	b.observedStopped = false
 	b.damaged = false
@@ -96,7 +92,7 @@ func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, 
 	}
 	s, err := b.manager.OpenService(serviceName)
 	if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
-		if registered {
+		if b.service != nil {
 			return repairObservation{}, fmt.Errorf("service disappeared during repair")
 		}
 		if found, e := b.inspectDeveloper(ctx); e != nil {
@@ -107,10 +103,15 @@ func (b *windowsRepairBackend) Inspect(ctx context.Context) (repairObservation, 
 		if err := repairWindowsConflictGate(ctx, b.owner); err != nil {
 			return repairObservation{}, err
 		}
-		return repairObservation{Missing: true}, nil
+		return repairObservation{Missing: true, ReinspectStopped: true}, nil
 	}
 	if err != nil {
 		return repairObservation{}, err
+	}
+	// Keep the previous SCM handle until the fresh one is open. A different
+	// registration cannot take over the same name between inspections.
+	if b.service != nil {
+		b.service.Close()
 	}
 	b.service = s
 	config, err := s.Config()
@@ -231,7 +232,11 @@ func (b *windowsRepairBackend) Install(ctx context.Context) error {
 	if err := checkWindowsRepairEndpoints(ctx, b.owner); err != nil {
 		return err
 	}
-	return serviceCommandForOwner([]string{"install"}, b.owner)
+	if err := serviceCommandForOwner([]string{"install"}, b.owner); err != nil {
+		return err
+	}
+	b.service, err = b.manager.OpenService(serviceName)
+	return err
 }
 func (b *windowsRepairBackend) Stop(ctx context.Context) error {
 	if b.service == nil {
@@ -382,11 +387,7 @@ func (b *windowsRepairBackend) Start(ctx context.Context) error {
 		return err
 	}
 	if b.service == nil {
-		s, err := b.manager.OpenService(serviceName)
-		if err != nil {
-			return err
-		}
-		b.service = s
+		return fmt.Errorf("service identity unavailable")
 	}
 	if err := b.validateIdentity(); err != nil {
 		return err
@@ -401,29 +402,66 @@ func (b *windowsRepairBackend) Start(ctx context.Context) error {
 	if err := checkWindowsRepairHold(dir); err != nil {
 		return err
 	}
-	return b.service.Start()
+	if err := b.service.Start(); err != nil {
+		return err
+	}
+	b.started = true
+	b.recovered = false
+	return nil
 }
 func (b *windowsRepairBackend) readyOnce(ctx context.Context) error {
 	return verifyServiceReadiness(ctx, b.callReadiness, validateRepairHello, false)
 }
 func (b *windowsRepairBackend) Rollback(ctx context.Context) error {
 	if b.service == nil {
-		s, err := b.manager.OpenService(serviceName)
-		if err != nil {
-			return err
-		}
-		b.service = s
+		return fmt.Errorf("service identity unavailable")
 	}
 	s, err := b.service.Query()
 	if err != nil {
 		return err
 	}
 	if s.State != svc.Stopped {
+		if !b.started {
+			return fmt.Errorf("service started outside repair")
+		}
 		if err = b.stopAndConfirm(ctx); err != nil {
 			return err
 		}
 	}
-	return serviceCommand([]string{"uninstall"})
+	release, err := windowsnet.BeginInstallationTransaction()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := b.validateIdentity(); err != nil {
+		return err
+	}
+	if err := b.CleanupProven(ctx); err != nil {
+		return err
+	}
+	if err := checkWindowsRepairEndpoints(ctx, b.owner); err != nil {
+		return err
+	}
+	dir, err := serviceInstallDir()
+	if err != nil {
+		return err
+	}
+	if err := checkWindowsRollbackFiles(dir); err != nil {
+		return err
+	}
+	b.releaseImage()
+	return uninstallWindowsService(b.manager)
+}
+
+func checkWindowsRollbackFiles(dir string) error {
+	if err := checkWindowsRepairHold(dir); err != nil {
+		return err
+	}
+	differs, err := repairPayloadDiffers(filepath.Join(dir, "bimeron.exe"))
+	if err != nil || differs {
+		return fmt.Errorf("service image changed before rollback")
+	}
+	return nil
 }
 
 func newRepairBackend(identity string) (repairBackend, error) {
@@ -485,10 +523,7 @@ func (b *windowsRepairBackend) Replace(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
-	if b.imageUnlock != nil {
-		b.imageUnlock()
-		b.imageUnlock = nil
-	}
+	b.releaseImage()
 	if b.dllDamaged {
 		finalize, err := stageRepairDLL(ctx, filepath.Join(dir, "wintun.dll"))
 		if err != nil {
@@ -586,7 +621,7 @@ func windowsRepairStopPlan(dir string, replace bool) (repairObservation, error) 
 	if err := checkWindowsRepairHold(dir); err != nil {
 		return repairObservation{}, err
 	}
-	return repairObservation{Owned: true, Unresponsive: true, ReplacementRequired: replace, ReinspectAfterStop: true}, nil
+	return repairObservation{Owned: true, Unresponsive: true, ReplacementRequired: replace, ReinspectStopped: true}, nil
 }
 
 func checkWindowsRepairTarget(dir string) error {
