@@ -59,8 +59,23 @@ func (a *ownedWintun) index(name string) (int, error) {
 	return index, nil
 }
 
+func (a *ownedWintun) confirmDevice(row *windows.MibIfRow2, wantPresent bool, lookup func(windows.GUID) (bool, error)) bool {
+	if a.luid == 0 || a.guid == (windows.GUID{}) || row.InterfaceLuid != a.luid || row.InterfaceGuid != a.guid {
+		return false
+	}
+	if !wantPresent && row.OperStatus != windows.IfOperStatusDown {
+		return false
+	}
+	present, err := lookup(a.guid)
+	return err == nil && present == wantPresent
+}
+
 func (a *ownedWintun) close() error {
-	// The DLL close function returns void. Check the owned interface instead.
+	// Windows can cache a Down interface long after its PnP device disappears.
+	// Bind that fallback to a live device before calling the void DLL function.
+	before := windows.MibIfRow2{InterfaceLuid: a.luid}
+	wasPresent := windows.GetIfEntry2Ex(windows.MibIfTableNormalWithoutStatistics, &before) == nil &&
+		a.confirmDevice(&before, true, windowsnet.WintunDevicePresent)
 	_ = a.adapter.Close()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -73,6 +88,9 @@ func (a *ownedWintun) close() error {
 			return fmt.Errorf("cannot verify removal of Wintun adapter %s (LUID %d): %w", a.guid.String(), a.luid, err)
 		}
 		if time.Now().After(deadline) {
+			if wasPresent && a.confirmDevice(&row, false, windowsnet.WintunDevicePresent) {
+				return nil
+			}
 			return fmt.Errorf("Wintun adapter %s (LUID %d, index %d, status %d) remained after close", a.guid.String(), a.luid, row.InterfaceIndex, row.OperStatus)
 		}
 		time.Sleep(50 * time.Millisecond)

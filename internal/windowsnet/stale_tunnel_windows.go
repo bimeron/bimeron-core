@@ -73,14 +73,38 @@ func wintunDevice(guid windows.GUID) (set windows.DevInfo, data *windows.DevInfo
 			break
 		}
 		if err != nil {
-			continue
+			set.Close()
+			return 0, nil, false, err
 		}
-		if id, idErr := set.DeviceInstanceID(data); idErr == nil && strings.EqualFold(id, want) {
+		id, err := set.DeviceInstanceID(data)
+		if err != nil {
+			set.Close()
+			return 0, nil, false, err
+		}
+		if strings.EqualFold(id, want) {
 			return set, data, true, nil
 		}
 	}
 	set.Close()
 	return 0, nil, false, nil
+}
+
+// WintunDevicePresent distinguishes a started device from a missing one.
+// A retained device node or incomplete enumeration cannot prove removal.
+func WintunDevicePresent(guid windows.GUID) (bool, error) {
+	set, data, found, err := wintunDevice(guid)
+	if err != nil || !found {
+		return false, err
+	}
+	defer set.Close()
+	var status, problem uint32
+	if err := windows.CM_Get_DevNode_Status(&status, &problem, data.DevInst, 0); err != nil {
+		return false, err
+	}
+	if status&windows.DN_STARTED == 0 || problem != 0 {
+		return false, fmt.Errorf("Wintun device state unconfirmed")
+	}
+	return true, nil
 }
 
 func describeTunnel(row *windows.MibIfRow2) (tunnelInterface, error) {

@@ -345,10 +345,10 @@ integrity evidence. Read errors fail closed. A running differing image requires
 disruption consent, graceful stop and cleanup proof; stopped images retain the
 existing ownership, protected-path, conflict, exit and network-recovery gates.
 Failed activation/readiness restores the backup, or removes the newly installed
-image when there was no original. Explicit repair can therefore replace a
-healthy but byte-different compatible release with the bundled broker version.
-This supersedes the earlier compatible-version preservation policy for explicit
-repair; ordinary service operation and legacy update policy are unchanged.
+image when there was no original. Explicit repair can replace a byte-different
+compatible release with the bundled broker version, subject to the Windows
+version and update protection checks below. Ordinary service operation and the
+legacy update policy are unchanged.
 
 Alternate-administrator UAC preserved the requesting user's service owner but
 could not open that owner's control pipe. The chosen minimal boundary is a
@@ -433,3 +433,49 @@ no WFP/NRPT markers remain. Marker absence alone does not authorize ordinary
 start after a crash. Recovery and cleanup proof must succeed before start and
 IPC readiness in the same elevated session. See
 [specification and local VM evidence](workstreams/windows-first-repair.md).
+
+## Interrupted Windows sessions (#402)
+
+Windows can restart a crashed service while its previous kill switch is still
+installed. SCM can then report Running while IPC reports `failed` and
+`cleanup_failed_run_recover`. A successful stop of this second process says
+nothing about filters from the first process.
+
+The broker uses one elevated session. After disruption consent it waits for
+SCM Stopped, PID zero and the original process handle to signal. It inspects
+the stopped service again, including after a service-specific cleanup failure.
+An unclean exit or remaining protection requires separate network recovery
+consent. Refusal leaves the service stopped and protection in place. A fresh
+inspection checks service identity and network evidence again. A missing or
+restarted service, changed filter generation or uncertain ownership aborts
+the operation.
+
+Recovery holds the installation lock, checks the control endpoints, restores
+owned DNS policy and checks for remaining DNS and split-default routes.
+It removes only the observed generation of filters, inside a WFP transaction.
+Cleanup proof precedes replacement or start. Success still requires matching
+service identity, IPC version and instance in the readiness responses.
+Rollback keeps its strict clean-exit requirement.
+
+Manual service removal can also leave Windows filtering active. After
+installing a missing service, the broker verifies the new registration and
+inspects the stopped service before starting it. Residual protection requires
+the same network consent and fresh inspection. On denial, the broker leaves
+protection in place and rolls back only its own installation. Rollback checks
+the service identity, stopped state, image and update records again. It cannot
+stop a service started outside this repair.
+
+An update hold or its incomplete `.new` file blocks ordinary repair even if
+the record cannot be parsed or the service registration has disappeared.
+A `.stop` receipt alone does not represent a hold. Before replacing a
+different image or cleaning up an interrupted installation, the broker reads
+the installed PE product version without running the image. A newer release
+or an indeterminate version on a readable PE requires reconciliation.
+Missing images and damaged PE headers remain eligible for repair.
+
+Windows sometimes retains a Down interface row after Wintun removes the
+device. If the row remains after the normal close timeout, Core requires
+evidence that the exact GUID and LUID belonged to a started Wintun device
+before close and that a complete device enumeration now shows it missing.
+A live, retained or ambiguous device still fails cleanup. This check is
+read-only and never removes a device.
