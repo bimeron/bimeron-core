@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"sync/atomic"
 
@@ -54,7 +55,11 @@ func resolveOnPath(ctx context.Context, c SessionConfig, path networkPath) (Prof
 	if err != nil {
 		var hop *SSConfRedirectConsent
 		if errors.As(err, &hop) {
-			return Profile{}, d, sessionEndpoints{}, &stageError{code: "access_key_resolve_failed", cause: hop}
+			code := "access_key_resolve_failed"
+			if runtime.GOOS == "darwin" {
+				code = "ssconf_redirect_consent_required"
+			}
+			return Profile{}, d, sessionEndpoints{}, &stageError{code: code, cause: hop}
 		}
 		if accesskey.IsUnavailable(err) {
 			return Profile{}, d, sessionEndpoints{}, fault("access_key_unavailable", false)

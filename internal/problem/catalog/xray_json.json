@@ -3,6 +3,7 @@
     "duplicate_key": {"kind":"config","en":"The JSON entry contains a duplicate key.","ru":"The JSON entry contains a duplicate key."},
     "entry_invalid": {"kind":"config","en":"The XRAY_JSON entry is invalid.","ru":"The XRAY_JSON entry is invalid."},
     "missing_geodata": {"kind":"config","en":"The XRAY_JSON entry requires unavailable geodata.","ru":"The XRAY_JSON entry requires unavailable geodata."},
+    "source_limit_exceeded": {"kind":"config","en":"The XRAY_JSON source exceeds its supported limits.","ru":"The XRAY_JSON source exceeds its supported limits."},
     "unresolved_outbound_tag": {"kind":"config","en":"The XRAY_JSON entry references an unknown outbound or balancer.","ru":"The XRAY_JSON entry references an unknown outbound or balancer."},
     "unsupported_xray_feature": {"kind":"config","en":"The XRAY_JSON entry contains an unsupported setting.","ru":"The XRAY_JSON entry contains an unsupported setting."},
     "unsupported_xray_record_version": {"kind":"config","en":"This XRAY_JSON record version is unsupported.","ru":"This XRAY_JSON record version is unsupported."},

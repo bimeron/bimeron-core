@@ -17,6 +17,19 @@ import (
 	"bimeron/internal/accesskey"
 )
 
+// A capture avoids the host's lower UDP datagram limit at the protocol boundary.
+type datagramLengthCapture struct {
+	net.Conn
+	length int
+	writes int
+}
+
+func (c *datagramLengthCapture) Write(data []byte) (int, error) {
+	c.length = len(data)
+	c.writes++
+	return len(data), nil
+}
+
 func TestIdentityWireVectors(t *testing.T) {
 	data, err := os.ReadFile("testdata/sip023.json")
 	if err != nil {
@@ -100,12 +113,14 @@ func TestIdentityWireVectors(t *testing.T) {
 						t.Fatalf("UDP user-key payload: %v", err)
 					}
 					// Account for every EIH at the exact UDP datagram limit.
+					capture := &datagramLengthCapture{Conn: p.Conn}
+					p.Conn = capture
 					maxPayload := 65507 - 16 - depth*16 - 16 - 11 - 7
-					if _, err := p.WriteTo(make([]byte, maxPayload), target); err != nil {
-						t.Fatal(err)
+					if n, err := p.WriteTo(make([]byte, maxPayload), target); err != nil || n != maxPayload || capture.length != 65507 {
+						t.Fatalf("maximum datagram: payload = %d, wire length = %d, error = %v", n, capture.length, err)
 					}
-					if _, err := p.WriteTo(make([]byte, maxPayload+1), target); err == nil {
-						t.Fatal("oversized UDP packet accepted")
+					if _, err := p.WriteTo(make([]byte, maxPayload+1), target); err == nil || capture.writes != 1 {
+						t.Fatal("oversized UDP packet reached transport")
 					}
 				})
 			}

@@ -13,6 +13,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/netip"
 	"runtime"
 	"strconv"
 	"sync/atomic"
@@ -24,6 +25,58 @@ import (
 	"github.com/apernet/hysteria/core/v2/server"
 	"github.com/apernet/quic-go/quicvarint"
 )
+
+// fixtureOutbound keeps the real echo traffic on IPv4 loopback.
+type fixtureOutbound struct{}
+
+func (fixtureOutbound) TCP(destination string) (net.Conn, error) {
+	if _, err := fixtureLoopbackAddr(destination); err != nil {
+		return nil, err
+	}
+	return net.DialTimeout("tcp4", destination, 10*time.Second)
+}
+
+func (fixtureOutbound) UDP(destination string) (server.UDPConn, error) {
+	if _, err := fixtureLoopbackAddr(destination); err != nil {
+		return nil, err
+	}
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return nil, err
+	}
+	return fixtureUDP{conn}, nil
+}
+
+func (fixtureOutbound) CheckUDP(destination string) error {
+	_, err := fixtureLoopbackAddr(destination)
+	return err
+}
+
+func fixtureLoopbackAddr(destination string) (netip.AddrPort, error) {
+	addr, err := netip.ParseAddrPort(destination)
+	if err != nil || !addr.Addr().Is4() || !addr.Addr().IsLoopback() {
+		return netip.AddrPort{}, fmt.Errorf("fixture destination is outside IPv4 loopback: %q", destination)
+	}
+	return addr, nil
+}
+
+type fixtureUDP struct{ *net.UDPConn }
+
+func (c fixtureUDP) ReadFrom(data []byte) (int, string, error) {
+	n, addr, err := c.ReadFromUDPAddrPort(data)
+	if !addr.IsValid() {
+		return n, "", err
+	}
+	return n, addr.String(), err
+}
+
+func (c fixtureUDP) WriteTo(data []byte, destination string) (int, error) {
+	addr, err := fixtureLoopbackAddr(destination)
+	if err != nil {
+		return 0, err
+	}
+	return c.WriteToUDPAddrPort(data, addr)
+}
 
 type testAuth struct{}
 
@@ -172,7 +225,7 @@ func startReferenceServer(t *testing.T) (accesskey.Profile, *x509.CertPool, *ato
 	}
 	cert, roots := testCertificate(t)
 	sawH3 := new(atomic.Bool)
-	s, err := server.NewServer(&server.Config{Conn: listener, TLSConfig: server.TLSConfig{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	s, err := server.NewServer(&server.Config{Conn: listener, Outbound: fixtureOutbound{}, TLSConfig: server.TLSConfig{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		if hello.ServerName == "localhost" && len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == "h3" {
 			sawH3.Store(true)
 		}

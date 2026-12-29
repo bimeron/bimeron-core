@@ -318,6 +318,23 @@ func (e *Engine) ReconnectNow() error {
 	return nil
 }
 
+// ReconnectNowForAttempt wakes only the recovery wait observed by the caller.
+func (e *Engine) ReconnectNowForAttempt(session string, attempt int, deadline time.Time) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.status
+	if !e.active || e.stopRequested || e.wake == nil || s.State != Reconnecting ||
+		s.Session == nil || !s.Session.Active || s.Session.ID != session || s.Attempt != attempt ||
+		!time.Now().Before(deadline) || !s.NextAttemptAt.Equal(deadline) {
+		return ErrReconnectNotPending
+	}
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
 // interfaceIdentity summarizes local network interfaces other than the tunnel.
 // It only detects changes; it carries no addresses outside the process.
 func interfaceIdentity(tunnel string) string {

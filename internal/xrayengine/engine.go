@@ -2,18 +2,22 @@ package xrayengine
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 
 	"bimeron/internal/xrayjson"
 )
 
 // Run serves the private child protocol over inherited standard streams.
 func Run(args []string) error {
+	// Direct child dispatch must also fail before reading streams or opening IPC.
+	if runtime.GOOS == "darwin" {
+		return errors.New("restricted worker launch unavailable")
+	}
 	if len(args) != 1 {
 		return errors.New("invalid worker arguments")
 	}
@@ -52,21 +56,13 @@ func Run(args []string) error {
 	if args[0] != "run" {
 		return errors.New("invalid worker command")
 	}
-	var header [4]byte
-	if _, err := io.ReadFull(os.Stdin, header[:]); err != nil {
+	return runWorker(os.Stdin, os.Stdout)
+}
+
+func runWorker(stdin io.Reader, stdout io.Writer) error {
+	input, err := xrayjson.ReadWorkerBootstrap(stdin)
+	if err != nil {
 		return err
-	}
-	length := binary.BigEndian.Uint32(header[:])
-	if length == 0 || length > xrayjson.MaxBytes+4096 {
-		return errors.New("invalid worker bootstrap length")
-	}
-	data := make([]byte, length)
-	if _, err := io.ReadFull(os.Stdin, data); err != nil {
-		return err
-	}
-	var input xrayjson.Bootstrap
-	if json.Unmarshal(data, &input) != nil || input.Egress.Address == "" || input.Egress.Token == ([32]byte{}) {
-		return errors.New("invalid worker bootstrap")
 	}
 	config, diagnostic := compile(input.Config)
 	if diagnostic != nil {
@@ -76,7 +72,7 @@ func Run(args []string) error {
 	defer stop()
 	go func() {
 		var input [1]byte
-		_, _ = os.Stdin.Read(input[:])
+		_, _ = stdin.Read(input[:])
 		stop()
 	}()
 	instance, err := config.start(ctx, input.Egress.DialContext)
@@ -89,7 +85,7 @@ func Run(args []string) error {
 		return err
 	}
 	defer closeIngress()
-	if err := json.NewEncoder(os.Stdout).Encode(ingress); err != nil {
+	if err := json.NewEncoder(stdout).Encode(ingress); err != nil {
 		return err
 	}
 	<-ctx.Done()

@@ -23,10 +23,17 @@ import (
 )
 
 type instance struct {
-	engine     *core.Engine
-	port       *core.PacketPort
-	config     core.SessionConfig
-	generation atomic.Uint64
+	diagnosticPath atomic.Pointer[tunnelDiagnosticPath]
+	diagnostics    diagnostics
+	prompts        promptMailbox
+	stopMu         sync.Mutex
+	waiting        atomic.Bool
+	stopDone       chan struct{}
+	stopErr        error
+	engine         *core.Engine
+	port           *core.PacketPort
+	config         core.SessionConfig
+	generation     atomic.Uint64
 }
 
 var instances = struct {
@@ -58,7 +65,9 @@ func create(c core.SessionConfig, err error) C.ulonglong {
 		return 0
 	}
 	c.SSHDefaultKeys, c.SSHNoAgent = false, true
-	i := &instance{config: c}
+	i := &instance{}
+	i.prompts.configure(&c)
+	i.config = c
 	e, p, err := core.NewPacketEngine(core.Options{}, core.PacketOptions{MTU: c.MTU, Outbound: func(ctx context.Context) (core.PacketNetwork, error) {
 		if err := ctx.Err(); err != nil {
 			return core.PacketNetwork{}, err
@@ -83,6 +92,12 @@ func RLStart(id C.ulonglong) C.int {
 	if i == nil {
 		return -1
 	}
+	i.stopMu.Lock()
+	defer i.stopMu.Unlock()
+	if i.stopDone != nil {
+		return -1
+	}
+	i.prompts.sealBinding()
 	if i.engine.Start(context.Background(), i.config) != nil {
 		return -1
 	}
@@ -178,19 +193,71 @@ func RLSettings(id C.ulonglong) *C.char {
 
 //export RLStop
 func RLStop(id C.ulonglong) C.int {
-	i := lookup(id)
-	if i == nil {
+	result := RLStopKnown(id, 60000)
+	if result == -2 {
 		return 0
 	}
-	i.port.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	if i.engine.Stop(ctx) != nil {
+	if result != 0 {
 		return -1
 	}
+	return 0
+}
+
+//export RLStopKnown
+func RLStopKnown(id C.ulonglong, timeoutMillis C.int) C.int {
+	if timeoutMillis <= 0 {
+		return -1
+	}
+	deadline := time.Now().Add(time.Duration(timeoutMillis) * time.Millisecond)
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	i := lookup(id)
+	if i == nil {
+		return -2
+	}
+	if !i.waiting.CompareAndSwap(false, true) {
+		return -1
+	}
+	defer i.waiting.Store(false)
+	if !i.stopMu.TryLock() {
+		return -1
+	}
+	if i.stopDone == nil {
+		i.prompts.stop()
+		i.diagnostics.stop()
+		i.stopDone = make(chan struct{})
+		// All subsequent waits join this teardown, including after a timeout.
+		go func() {
+			i.port.Close()
+			i.stopErr = i.engine.Stop(context.Background())
+			close(i.stopDone)
+		}()
+	}
+	i.stopMu.Unlock()
+	select {
+	case <-timer.C:
+		return -1
+	case <-i.stopDone:
+		if !time.Now().Before(deadline) {
+			return -1
+		}
+		if i.stopErr != nil {
+			return -3
+		}
+	}
+	return releaseStopped(uint64(id), i, deadline)
+}
+
+func releaseStopped(id uint64, i *instance, deadline time.Time) C.int {
 	instances.Lock()
-	delete(instances.values, uint64(id))
-	instances.Unlock()
+	defer instances.Unlock()
+	if !time.Now().Before(deadline) {
+		return -1
+	}
+	if instances.values[id] != i {
+		return -2
+	}
+	delete(instances.values, id)
 	return 0
 }
 

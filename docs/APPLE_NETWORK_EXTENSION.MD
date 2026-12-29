@@ -165,7 +165,8 @@ The generated `libBimeronCore.h` is the source of the exact C declarations.
 | `RLEvents(handle)` | Allocated JSON array of up to eight events, removed from the queue. |
 | `RLSettings(handle)` | Allocated JSON with the MTU and IPv6-disable intents. |
 | `RLNetworkChanged(handle)` | Signals an external path change and triggers reconnection. |
-| `RLStop(handle)` | Closes the port and waits up to 60 seconds for Stop. 0: completed and handle released; -1: timeout or error, handle kept so cleanup can be retried. |
+| `RLStop(handle)` | Waits up to 60 seconds. Returns 0 on completion or missing handle and -1 on timeout or error. |
+| `RLStopKnown(handle, timeoutMillis)` | Returns 0 only when this call releases a known handle, -1 on timeout or invalid budget, -2 for an unknown handle and -3 for terminal cleanup failure. Repeated waits join one teardown. |
 | `RLVersion()` | Allocated JSON with the Go core version. |
 | `RLCapabilities()` | Allocated JSON with the packet engine's capabilities. |
 | `RLValidateConfigWithGeoData(...)`, `RLGeoDataGroups(...)` | Validation and GeoIP/GeoSite group listing; see [GEODATA.MD](GEODATA.MD). |
@@ -197,9 +198,57 @@ This matrix describes the [reference provider](../apple/PacketTunnel/PacketTunne
 | Start | After settings succeed, `RLStart` accepts the request. On `RLStatus` state `connected`, the provider starts both packet loops and path monitoring and completes startup. Record system VPN status alongside core state. | Inspect both default routes and the all-domain resolver at `198.18.0.2`. Send TCP, UDP and DNS probes, compare proxy and direct source addresses at a controlled destination, and observe provider sockets on the physical interface. |
 | Refusal or failure | Settings failure skips `RLStart`. A rejected start aborts immediately. On a non-null status response, the provider aborts if it sees `failed` or is still waiting past the 90-second deadline. | Check the system VPN status, effective routes and resolver after failure. Test for unintended direct traffic and DNS fallback while settings are active and after teardown. |
 | Path change | The first `NWPathMonitor` sample sets a baseline. A change in path status or sorted available interface names signals `RLNetworkChanged` on the same handle. DNS alone is absent from this comparison. | During loss and recovery, record core state and system settings. Repeat fresh traffic and DNS probes on the new interface, including a DNS-only change. |
-| Stop | The provider cancels the monitor and calls `abort`. This clears its handle before calling `RLStop` and ignores the result. The stop completion therefore also runs on cleanup error. | Check removal of VPN routes and DNS against the pre-start baseline and verify the resulting egress. Observe cleanup and restart separately. |
+| Stop | The provider cancels the monitor and calls `abort`. This detaches packet I/O and retains the handle on cleanup failure. Stop completion alone cannot prove cleanup. | Check removal of VPN routes and DNS against the pre-start baseline and verify the resulting egress. Observe cleanup and restart separately. |
 
-In the [Go bridge](../cmd/bimeron-apple/main_darwin.go), a stop error returns `-1` after closing the port and keeps the instance for retry. The reference provider has already discarded the handle needed for that retry. The [C ABI smoke test](../apple/Tests/bridge.c) exercises the bridge independently of Swift and system routing.
+### Development stop acknowledgment
+
+Only the macOS app extension can opt in with `APPLE_DEV_STOP_ACK=1` and a
+`BIMERON_VERSION` ending in `-dev`.
+The console host lacks the matching startup protocol. Release enablement and
+native acceptance remain separate work.
+
+The provider writes service `BimeronCoreStopAck.v1` in the existing
+`RLKeychainGroup`. Account `enrolled` holds UTF-8 `1`. Account `current`
+holds JSON with UUID fields `profile_id`, `attempt_id`, `instance_id`,
+a `state` and an optional `reason`. The profile identifies the NE configuration.
+The provider generates an attempt for each admitted start and an instance ID
+for its lifetime. A file lock serializes conditional writes by provider instances.
+
+For a verified first enrollment the GUI sends `stop_initial` as NSNumber true.
+The GUI must verify absence of its manager and both records before adding
+a single-use ticket in account `initial` containing the fresh uppercase NE
+profile UUID as UTF-8. The provider checks both records are absent and the
+ticket matches, then writes the witness and consumes the ticket before the
+active record. A completely removed legacy manager and missing records are
+indistinguishable from a clean installation. The GUI owns this trust boundary.
+The witness is written before the active record
+and before Core creation. Subsequent starts require `stop_predecessor` as
+NSData containing the exact confirmed record. Missing or inconsistent evidence
+blocks admission. A failed initial creation retains the witness.
+
+Manual stop and startup abort both transition from active through stopping to
+confirmed or failed. The provider budgets ten seconds from queue submission,
+reserves 250 ms for persistence and permits one additional wait after timeout.
+These are fixture parameters. Synchronous storage can exceed the budget.
+A successful stop permits only a conditional persistence retry. A lost owner,
+unknown handle, missing record or legacy session supplies no confirmation.
+The GUI must also observe fresh system disconnection and cancel expired switch
+requests. Recovery requires separate evidence and a new explicit start.
+
+For a live owner, the GUI can send a JSON object with a single `cleanup_only`
+key containing the exact current record. If Stop expired in the
+queue, the record may still read active. Only the original provider holding
+the detached handle can begin this cleanup. An active tunnel rejects the
+request. The owner can also join a timed-out operation or retry persistence
+of an existing success. A write that finishes after the deadline can preserve
+proof for later inspection while the expired request reports failure. Empty reply data
+means the request was accepted. The GUI must reread the record. A missing
+reply supplies no evidence. Availability after disconnection remains unverified.
+
+The [C fixture](../apple/Tests/bridge.c) checks the strict ABI. The
+[Swift harness](../apple/Tests/StopRetry/run.sh) uses simulated storage,
+NetworkExtension and Core. Native validation still needs to establish provider
+reachability, Keychain access and removal of the session's routes and DNS.
 
 On October 6, 2026, signing prerequisites were checked over SSH. The local Xcode
 cache showed only a free Personal Team with a Development certificate and no

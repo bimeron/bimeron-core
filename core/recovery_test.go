@@ -1086,3 +1086,35 @@ func TestHoldAfterStopDoesNotPublishFailed(t *testing.T) {
 		t.Fatal("hold published failed over a stop", s.State, e.holding)
 	}
 }
+
+func TestReconnectNowForAttempt(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	e := &Engine{active: true, wake: make(chan struct{}, 1),
+		status: Status{State: Reconnecting, Attempt: 2, NextAttemptAt: deadline,
+			Session: &SessionInfo{ID: "current", Active: true}}}
+	for _, err := range []error{
+		e.ReconnectNowForAttempt("old", 2, deadline),
+		e.ReconnectNowForAttempt("current", 1, deadline),
+		e.ReconnectNowForAttempt("current", 2, deadline.Add(time.Second)),
+	} {
+		if !errors.Is(err, ErrReconnectNotPending) {
+			t.Fatal(err)
+		}
+	}
+	if len(e.wake) != 0 {
+		t.Fatal("stale request woke recovery")
+	}
+	for range 2 {
+		if err := e.ReconnectNowForAttempt("current", 2, deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(e.wake) != 1 {
+		t.Fatal("retry did not coalesce")
+	}
+	<-e.wake
+	e.stopRequested = true
+	if err := e.ReconnectNowForAttempt("current", 2, deadline); !errors.Is(err, ErrReconnectNotPending) || len(e.wake) != 0 {
+		t.Fatal("retry accepted after Stop", err)
+	}
+}
