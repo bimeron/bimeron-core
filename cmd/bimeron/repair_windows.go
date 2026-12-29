@@ -371,20 +371,31 @@ func newRepairBackend(identity string) (repairBackend, error) {
 }
 
 func (b *windowsRepairBackend) validateIdentity() error {
-	config, err := b.service.Config()
+	return validateOwnedService(b.service, b.owner)
+}
+
+func validateOwnedService(s *mgr.Service, owner string) error {
+	config, err := s.Config()
 	if err != nil {
 		return err
 	}
 	argv, err := windows.DecomposeCommandLine(config.BinaryPathName)
 	root, e := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
-	if err != nil || e != nil || len(argv) != 4 || argv[1] != "service" || argv[2] != "run" || argv[3] != b.owner || !strings.EqualFold(filepath.Clean(argv[0]), filepath.Join(root, "Bimeron Core", "bimeron.exe")) || config.ServiceStartName != "LocalSystem" {
+	if err != nil || e != nil || len(argv) != 4 || argv[1] != "service" || argv[2] != "run" || argv[3] != owner || !strings.EqualFold(filepath.Clean(argv[0]), filepath.Join(root, "Bimeron Core", "bimeron.exe")) || config.ServiceStartName != "LocalSystem" {
 		return fmt.Errorf("service identity changed")
 	}
 	return nil
 }
 
 func (b *windowsRepairBackend) Ready(ctx context.Context) error {
-	return waitRepairReady(ctx, b.readyOnce)
+	if err := waitRepairReady(ctx, b.readyOnce); err != nil {
+		return err
+	}
+	if err := b.validateIdentity(); err != nil {
+		return err
+	}
+	// Older installations may reach readiness via replacement without Start.
+	return grantOwnerStart(b.service.Handle, b.owner)
 }
 
 func (b *windowsRepairBackend) Replace(ctx context.Context) (result error) {

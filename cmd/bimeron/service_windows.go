@@ -454,6 +454,9 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 		return err
 	}
 	if !windowsnet.Elevated() {
+		if args[0] == "start" {
+			return startOwnedService()
+		}
 		return fmt.Errorf("service management requires Administrator")
 	}
 	m, err := mgr.Connect()
@@ -551,7 +554,11 @@ func serviceCommandForOwner(args []string, authenticatedOwner string) error {
 			os.Remove(license)
 			return err
 		}
-		if err = s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}, {Type: mgr.ServiceRestart, Delay: 15 * time.Second}, {Type: mgr.NoAction}}, 86400); err != nil {
+		err = s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}, {Type: mgr.ServiceRestart, Delay: 15 * time.Second}, {Type: mgr.NoAction}}, 86400)
+		if err == nil {
+			err = grantOwnerStart(s.Handle, sid)
+		}
+		if err != nil {
 			s.Delete()
 			eventlog.Remove(serviceName)
 			os.Remove(dest)
