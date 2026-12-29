@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"bimeron/internal/config"
 	"bimeron/internal/dnsconfig"
 )
 
@@ -218,14 +217,7 @@ func TestCaptivePortalCertificateForAnotherName(t *testing.T) {
 }
 
 func TestPrepareVPNDefersProxyDial(t *testing.T) {
-	file, err := config.ParseData([]byte("[Profile]\nVersion = 1\n[AccessKey]\nHTTP = http://127.0.0.1:443\n[Interface]\nMode = vpn\nExternalProbe = off\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := FromConfig(file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := probeSessionConfig(t, "127.0.0.1:443", "off")
 	var attempts atomic.Int32
 	path := networkPath{dialer: net.Dialer{Control: func(string, string, syscall.RawConn) error {
 		attempts.Add(1)

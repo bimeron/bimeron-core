@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bimeron/internal/config"
 	"context"
 	"errors"
 	"net"
@@ -32,14 +31,7 @@ func (joinedLink) Close() error { return nil }
 
 func TestJoinedOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f, err := config.ParseData([]byte("[Profile]\nVersion = 1\n[AccessKey]\nHTTP = http://127.0.0.1:443\n[Interface]\nMode = vpn\nExternalProbe = off\n"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := FromConfig(f)
-		if err != nil {
-			t.Fatal(err)
-		}
+		cfg := probeSessionConfig(t, "127.0.0.1:443", "off")
 		var dns, dials atomic.Int32
 		denied := errors.New("fixture transport refused")
 		p := &joinedPlatform{path: networkPath{identity: "fixture", dialer: net.Dialer{
