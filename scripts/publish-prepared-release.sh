@@ -41,7 +41,7 @@ for name in "${assets[@]}"; do
     exit 1
   fi
 done
-actual=$(find "$dir" -maxdepth 1 -mindepth 1 -printf '%f\n' | sort)
+actual=$(find "$dir" -maxdepth 1 -mindepth 1 -exec basename {} \; | sort)
 expected=$(printf '%s\n' "${assets[@]}" | sort)
 if [[ "$actual" != "$expected" ]]; then
   echo 'release directory has unexpected files' >&2

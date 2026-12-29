@@ -1,0 +1,5 @@
+(version 1)
+(allow default)
+(deny network*)
+(allow network-outbound (remote unix-socket (literal (param "SOCKET"))))
+(deny file-read* (literal (param "FILE")))

@@ -17,6 +17,8 @@ import (
 	"runtime"
 )
 
+var errServiceStartPermission = errors.New("service owner needs start permission; restore the service")
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == xrayjson.ChildCommand {
 		if !xrayjson.NativePrototype() || xrayengine.Run(os.Args[2:]) != nil {
@@ -30,6 +32,9 @@ func main() {
 			return
 		}
 		fmt.Fprintln(os.Stderr, "error:", err)
+		if errors.Is(err, errServiceStartPermission) {
+			os.Exit(78)
+		}
 		os.Exit(1)
 	}
 }
@@ -54,6 +59,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "xray-admit":
+		return xrayAdmit(args[1:], os.Stdin, os.Stdout)
 	case "subscription":
 		return subscriptionCommand(args[1:])
 	case "help", "-h", "-help", "--help":

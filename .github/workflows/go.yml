@@ -363,12 +363,27 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Check WireGuard CLI documents and Apple packet creation
+        run: CGO_ENABLED=1 go test -count=1 -run '^TestWireGuardPacket' ./cmd/bimeron ./cmd/bimeron-apple
       - name: Check native DoH TLS trust with an AIA witness
         run: |
           CGO_ENABLED=0 go test ./internal/vpn -run '^TestDoH' -count=1
           CGO_ENABLED=1 go test ./internal/vpn -run '^TestDoHNativeTrust$' -count=1
       - name: Check Packet Tunnel stop retries
-        run: bash apple/Tests/StopRetry/run.sh "$GITHUB_WORKSPACE"
+        run: |
+          go test ./core -run '^TestAppleStopTerminalResultSurvivesRetry$' -count=1
+          go test ./cmd/bimeron-apple -count=1
+          go test ./core -run '^(TestReconnectNowForAttempt|TestBootstrapRedirectConsentCode|TestConnectedAttemptLifetime|TestStartContextCancelsDiagnosticsBeforeSessionWaitReturns|TestOwnedEchoTransmitHonorsRetirement|TestAttemptPacketEchoIsolation|TestPacketEchoIsolated|TestPacketEchoStops)$' -count=1
+          bash apple/Tests/GeoData/run.sh
+          bash apple/Tests/ProviderNetworkEvidence/run.sh
+          bash apple/Tests/StopRetry/run.sh "$GITHUB_WORKSPACE"
+          bash apple/Tests/StopAck/run.sh
+      - name: Check offline diagnostic and prompt provider ABI fixtures
+        run: |
+          bash apple/Tests/Diagnostics/run.sh
+          bash apple/Tests/Prompts/run.sh
+      - name: Check WireGuard CLI profiles through Apple packet ABI
+        run: sh apple/Tests/WireGuard/run.sh
       - name: Build system extension and check C ABI
         run: sh scripts/build-apple.sh
       - name: Build app extension and check C ABI

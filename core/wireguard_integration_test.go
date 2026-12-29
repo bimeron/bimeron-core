@@ -381,10 +381,8 @@ func testWireGuardPacketUDP(t *testing.T, direct bool) {
 			defer receiver.Close()
 			profile := wireGuardProfile(t, peer.ClientText(client, "10.77.0.0/24", options...))
 			cfg := DefaultConfig()
-			if direct {
-				wgtest.StartDNS(t, peer, "api.ipify.org.", wgtest.ServerV4)
-				cfg.DNS = []string{wgtest.ServerV4.String()}
-			}
+			wgtest.StartDNS(t, peer, "api.ipify.org.", wgtest.ServerV4)
+			cfg.DNS = []string{wgtest.ServerV4.String()}
 			cfg.AllowedIPsMode = "direct"
 			cfg.Resolve = func(context.Context) (Profile, error) { return profile, nil }
 			engine, port, err := NewPacketEngine(Options{}, PacketOptions{MTU: cfg.MTU, Outbound: func(context.Context) (PacketNetwork, error) {
