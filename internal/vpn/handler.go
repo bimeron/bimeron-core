@@ -3,8 +3,10 @@ package vpn
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"sync/atomic"
 
 	"sync"
 	"time"
@@ -22,6 +24,10 @@ const DNSAddress = "198.18.0.2"
 
 // Handler turns netstack flows into upstream proxy or interface-bound direct sockets.
 type Handler struct {
+	// ProxyPath reports whether the upstream carries this destination through the VPN.
+	// Set before serving flows. A nil classifier leaves the route unknown.
+	ProxyPath   func(netip.Addr) bool
+	deliveries  atomic.Uint64
 	TCP         transport.StreamDialer
 	UDP         transport.PacketListener
 	DirectTCP   transport.StreamDialer
@@ -106,6 +112,30 @@ func (h *Handler) target(address string) (string, routing.Action, error) {
 	}
 	return address, action, nil
 }
+
+// ProxyDeliveries counts successful nonempty downstream writes in this handler.
+func (h *Handler) ProxyDeliveries() uint64 { return h.deliveries.Load() }
+
+func (h *Handler) proxyPath(action routing.Action, target string) bool {
+	if action != routing.Proxy || h.ProxyPath == nil {
+		return false
+	}
+	address, err := netip.ParseAddrPort(target)
+	return err == nil && h.ProxyPath(address.Addr())
+}
+
+type deliveryWriter struct {
+	dst     io.Writer
+	handler *Handler
+}
+
+func (w deliveryWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if err == nil && n > 0 && n == len(p) {
+		w.handler.deliveries.Add(1)
+	}
+	return n, err
+}
 func (h *Handler) HandleTCP(c adapter.TCPConn) {
 	if c.LocalAddr().String() == net.JoinHostPort(DNSAddress, "53") {
 		h.handleDNSTCP(c)
@@ -153,7 +183,11 @@ func (h *Handler) HandleTCP(c adapter.TCPConn) {
 			idle.SetLimit(halfIdle)
 			_ = upstream.CloseWrite()
 		}()
-		_, err = h.Stats.CopyDown(idle.Writer(c), upstream)
+		down := idle.Writer(c)
+		if h.proxyPath(action, target) {
+			down = deliveryWriter{down, h}
+		}
+		_, err = h.Stats.CopyDown(down, upstream)
 		idle.SetLimit(halfIdle)
 		// After upstream EOF the upload may continue until it has been idle
 		// for the half-closed limit. Never strand a goroutine.
@@ -223,6 +257,10 @@ func (h *Handler) HandleUDP(c adapter.UDPConn) {
 		}
 		stop := context.AfterFunc(h.ctx, closeUpstream)
 		defer stop()
+		var down io.Writer = c
+		if h.proxyPath(action, target) {
+			down = deliveryWriter{down, h}
+		}
 		done := make(chan struct{})
 		go func() {
 			defer guard.Recover()
@@ -248,7 +286,7 @@ func (h *Handler) HandleUDP(c adapter.UDPConn) {
 					return
 				}
 				h.Stats.Received(int64(n))
-				if _, err = c.Write(buffer[:n]); err != nil {
+				if _, err = down.Write(buffer[:n]); err != nil {
 					return
 				}
 			}

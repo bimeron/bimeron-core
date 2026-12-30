@@ -18,16 +18,16 @@ const documentProfileLimit = 65536
 const bridgeOutputLimit = 32 << 20
 
 type documentOperation struct {
-	Bootstrap *string `json:"bootstrap"`
-	Op        string  `json:"op"`
-	Index     *int    `json:"index,omitempty"`
-	To        *int    `json:"to,omitempty"`
-	Enabled   *bool   `json:"enabled,omitempty"`
-	Matcher   string  `json:"matcher,omitempty"`
-	Value     *string `json:"value,omitempty"`
-	Action    string  `json:"action,omitempty"`
-	Section   string  `json:"section,omitempty"`
-	Key       string  `json:"key,omitempty"`
+	Bootstrap *string         `json:"bootstrap"`
+	Op        string          `json:"op"`
+	Index     *int            `json:"index,omitempty"`
+	To        *int            `json:"to,omitempty"`
+	Enabled   *bool           `json:"enabled,omitempty"`
+	Matcher   string          `json:"matcher,omitempty"`
+	Value     json.RawMessage `json:"value,omitempty"`
+	Action    string          `json:"action,omitempty"`
+	Section   string          `json:"section,omitempty"`
+	Key       string          `json:"key,omitempty"`
 }
 type documentRequest struct {
 	Version    int                  `json:"version"`
@@ -92,22 +92,32 @@ func documentBridge(in io.Reader, out io.Writer) error {
 	original := core.ParseConfigDocument([]byte(*req.Profile))
 	doc := core.ParseConfigDocument(original.Bytes())
 	for _, op := range *req.Operations {
+		var value *string
+		if len(op.Value) > 0 {
+			if err = json.Unmarshal(op.Value, &value); err != nil {
+				break
+			}
+			if op.Op == "set_external_probe" && value == nil {
+				err = fmt.Errorf("invalid external probe value")
+				break
+			}
+		}
 		access := op.Op == "access_to_fields" || op.Op == "access_to_uri"
 		if op.Op != "set_doh" && op.Bootstrap != nil {
 			err = fmt.Errorf("unexpected bootstrap field")
 			break
 		}
-		if op.Op != "set_field" && op.Op != "set_doh" && !access && op.Index == nil {
+		if op.Op != "set_field" && op.Op != "set_doh" && op.Op != "set_external_probe" && !access && op.Index == nil {
 			err = fmt.Errorf("missing index")
 			break
 		}
-		if (op.Op == "set_rule" || op.Op == "add" || op.Op == "set_field") && op.Value == nil {
+		if (op.Op == "set_rule" || op.Op == "add" || op.Op == "set_field") && value == nil {
 			err = fmt.Errorf("missing value")
 			break
 		}
 		switch op.Op {
 		case "set_rule":
-			err = doc.SetRule(*op.Index, op.Matcher, *op.Value, op.Action)
+			err = doc.SetRule(*op.Index, op.Matcher, *value, op.Action)
 		case "toggle":
 			if op.Enabled == nil {
 				err = fmt.Errorf("missing enabled")
@@ -124,20 +134,22 @@ func documentBridge(in io.Reader, out io.Writer) error {
 			if op.Enabled == nil {
 				err = fmt.Errorf("missing enabled")
 			} else {
-				err = doc.InsertRule(*op.Index, op.Matcher, *op.Value, op.Action, *op.Enabled)
+				err = doc.InsertRule(*op.Index, op.Matcher, *value, op.Action, *op.Enabled)
 			}
 		case "delete":
 			err = doc.DeleteRule(*op.Index)
-		case "set_doh":
+		case "set_external_probe", "set_doh":
 			if op.Index != nil || op.To != nil || op.Enabled != nil || op.Matcher != "" || op.Action != "" || op.Section != "" || op.Key != "" {
 				err = fmt.Errorf("unexpected operation fields")
+			} else if op.Op == "set_external_probe" {
+				err = doc.SetExternalProbe(value)
 			} else {
-				err = doc.SetDoH(op.Value, op.Bootstrap)
+				err = doc.SetDoH(value, op.Bootstrap)
 			}
 		case "set_field":
-			err = doc.SetSectionField(op.Section, op.Key, *op.Value)
+			err = doc.SetSectionField(op.Section, op.Key, *value)
 		case "access_to_fields", "access_to_uri":
-			if op.Index != nil || op.To != nil || op.Enabled != nil || op.Value != nil || op.Matcher != "" || op.Action != "" || op.Section != "" || op.Key != "" {
+			if op.Index != nil || op.To != nil || op.Enabled != nil || value != nil || op.Matcher != "" || op.Action != "" || op.Section != "" || op.Key != "" {
 				err = fmt.Errorf("unexpected operation fields")
 			} else {
 				err = doc.ConvertAccess(op.Op == "access_to_fields")

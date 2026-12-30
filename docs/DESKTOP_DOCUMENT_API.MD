@@ -267,3 +267,9 @@ GUI contract:
 Core still reads these files only when a connection starts and checks them as
 described in [Referenced files](CONF.MD#referenced-files); confirmation does
 not make an unreadable or non-local file usable.
+The Windows/Linux packet VPN profile accepts an optional `[Interface] ExternalProbe`.
+Omit it for automatic selection, use `off` to disable probes or supply one to
+eight space-separated HTTPS URLs in priority order. Inspect exposes the decoded
+value as `fields["Interface.ExternalProbe"]` when present. Use
+`{"op":"set_external_probe","value":"off"}` or pass the URL list as the
+string value. Omit `value` to remove the option. A null value is invalid.
