@@ -54,6 +54,44 @@ func TestCaptivePortalClearsDuringHeldFailure(t *testing.T) {
 	}
 }
 
+func TestCaptivePortalPublicStop(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	b := new(protectedBackend)
+	b.open = func(ctx context.Context) (session, error) {
+		close(entered)
+		<-ctx.Done()
+		<-release
+		return nil, ctx.Err()
+	}
+	e := testEngine(b)
+	e.network = func() string { return "fixture" }
+	ctx := testDeadline(t)
+	if err := e.Start(ctx, killSwitchConfig()); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop(ctx)
+	defer close(release)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	report := e.beginPortalAttempt("fixture")
+	report(true)
+	if e.Status().NetworkHint == "" {
+		t.Fatal("missing initial hint")
+	}
+	stop, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := e.Stop(stop); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	report(true)
+	if got := e.Status(); got.State != Stopping || got.NetworkHint != "" {
+		t.Fatal(got)
+	}
+}
+
 func TestCaptivePortalStatusAndEvents(t *testing.T) {
 	local := "network A"
 	e := &Engine{

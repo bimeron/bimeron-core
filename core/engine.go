@@ -635,6 +635,7 @@ func (e *Engine) stopLocked() *runResult {
 		e.cancel()
 		if e.status.State != Stopping {
 			e.status.InternetReachability = ""
+			e.status.NetworkHint = ""
 			e.status.State = Stopping
 			e.status.Since = time.Now()
 			e.emitLocked("state", string(Stopping))
