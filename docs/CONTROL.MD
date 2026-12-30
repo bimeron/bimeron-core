@@ -668,8 +668,12 @@ returns a private, link-local, or shared-space address, Core also needs a
 failed handshake to that endpoint in the same connection attempt.
 Core emits `captive_portal_suspected`
 once for the current network and omits the field after reaching `connected`,
-on network change, or when stopping. Consumers can read `status` after the
-event and display the sign-in instructions from ADR 0042.
+on network change, or when stopping. With deferred HTTP CONNECT, the first
+upstream handshake may happen after `connected`. A failed handshake can
+then set the hint until a successful upstream connection, a network change
+or stop. This observation sends no extra traffic, including when external
+probes are disabled. Consumers can read `status` after the event and display
+the sign-in instructions from ADR 0042.
 
 The hint leaves kill switch protection in place. The user can disconnect,
 sign in through a browser, and reconnect. See [ADR 0042](adr/0042-always-on-vpn-at-boot.md).

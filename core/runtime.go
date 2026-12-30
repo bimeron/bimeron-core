@@ -198,13 +198,14 @@ func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath
 }
 
 func prepareVPNTransport(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata, diagnostic bool) (_ *vpn.Handler, _ transport.StreamDialer, _ transport.PacketListener, _ func() error, result error) {
+	var attempt *captiveportal.Attempt
+	var portalResult func(bool)
 	if c.portalAttempt != nil {
-		suspect := c.portalAttempt(path.identity)
-		var attempt *captiveportal.Attempt
+		portalResult = c.portalAttempt(path.identity)
 		ctx, attempt = captiveportal.Observe(ctx)
 		defer func() {
 			if result != nil && ctx.Err() != context.Canceled && attempt.Suspected() {
-				suspect()
+				portalResult(true)
 			}
 		}()
 	}
@@ -235,7 +236,11 @@ func prepareVPNTransport(lifetime, ctx context.Context, c SessionConfig, path ne
 		}
 		tcp, udp, closeTransport = client, client, client.Close
 	} else if p.Type == "http" {
-		tcp = &proxy.HTTPConnect{Endpoint: p.TCP, Username: p.Username, ServerName: p.HTTPServerName, Dialer: outbound}
+		client := &proxy.HTTPConnect{Endpoint: p.TCP, Username: p.Username, ServerName: p.HTTPServerName, Dialer: outbound}
+		tcp = client
+		if !diagnostic && attempt != nil {
+			tcp = &portalHTTPConnect{client, attempt, portalResult}
+		}
 	} else if p.Type == "vless" {
 		client, clientErr := vless.New(p, outbound)
 		if clientErr != nil {

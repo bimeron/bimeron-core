@@ -97,7 +97,7 @@ type SessionConfig struct {
 	endpointChanged   func(sessionEndpoints)
 	externalProbeURLs []string
 	reachability      func(string)
-	portalAttempt     func(string) func()
+	portalAttempt     func(string) func(bool)
 }
 
 func DefaultConfig() SessionConfig {

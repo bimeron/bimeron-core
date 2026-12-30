@@ -30,7 +30,7 @@ func TestCaptivePortalClearsDuringHeldFailure(t *testing.T) {
 		}
 		return "original"
 	}
-	e.beginPortalAttempt("original")()
+	e.beginPortalAttempt("original")(true)
 	if got := e.Status().NetworkHint; got != captivePortalHint {
 		t.Fatalf("NetworkHint = %q", got)
 	}
@@ -92,28 +92,36 @@ func TestCaptivePortalStatusAndEvents(t *testing.T) {
 	checkStatus(false)
 	attemptA := e.beginPortalAttempt("path A")
 	attemptB := e.beginPortalAttempt("path A")
-	attemptA()
+	attemptA(true)
 	checkStatus(false)
 	if e.Status().State != Connecting || len(e.events) != 0 {
 		t.Fatal("superseded attempt changed state or emitted an event")
 	}
-	attemptB()
-	e.beginPortalAttempt("path A")()
+	attemptB(true)
+	e.beginPortalAttempt("path A")(true)
 	checkStatus(true)
 	countEvents(1)
+
+	attemptB(false)
+	checkStatus(true) // a superseded handshake cannot clear the current hint
+	e.beginPortalAttempt("path A")(false)
+	checkStatus(false)
+	e.beginPortalAttempt("path A")(true)
+	checkStatus(true)
+	countEvents(0)
 
 	e.transition(Connected, nil)
 	checkStatus(false)
 	e.transition(Reconnecting, nil)
-	e.beginPortalAttempt("path A")()
+	e.beginPortalAttempt("path A")(true)
 	checkStatus(true)
 	countEvents(0)
 
 	local = "network B"
 	e.observePortalNetwork()
-	attemptA()
+	attemptA(true)
 	checkStatus(false)
-	e.beginPortalAttempt("path B")()
+	e.beginPortalAttempt("path B")(true)
 	checkStatus(true)
 	countEvents(1)
 
@@ -121,12 +129,12 @@ func TestCaptivePortalStatusAndEvents(t *testing.T) {
 	// local interface address is unchanged.
 	e.beginPortalAttempt("new path B")
 	checkStatus(false)
-	e.beginPortalAttempt("new path B")()
+	e.beginPortalAttempt("new path B")(true)
 	countEvents(1)
 	e.transition(Stopping, nil)
 	checkStatus(false)
 	e.stopRequested = true
-	e.beginPortalAttempt("new path B")()
+	e.beginPortalAttempt("new path B")(true)
 	checkStatus(false)
 	countEvents(0)
 }
@@ -179,7 +187,7 @@ func TestCaptivePortalPhysicalHandshake(t *testing.T) {
 				return p, nil
 			}
 			suspected := false
-			cfg.portalAttempt = func(string) func() { return func() { suspected = true } }
+			cfg.portalAttempt = func(string) func(bool) { return func(value bool) { suspected = value } }
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			_, _, _, _, err = prepareVPNTransport(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil, true)
@@ -207,7 +215,7 @@ func TestCaptivePortalCertificateForAnotherName(t *testing.T) {
 		return Profile{Type: "http", HTTPServerName: "wrong-name.test", TCP: Endpoint{Host: "127.0.0.1", Port: port}}, nil
 	}
 	suspected := false
-	cfg.portalAttempt = func(string) func() { return func() { suspected = true } }
+	cfg.portalAttempt = func(string) func(bool) { return func(value bool) { suspected = value } }
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	_, _, _, _, err := prepareVPNTransport(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil, true)
