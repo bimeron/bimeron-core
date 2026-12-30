@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"bimeron/internal/control"
@@ -51,12 +50,7 @@ func runManagedMSIReplacement(j *msiCoreUpdateJournal, p msiCoreUpdatePrepared) 
 		return err
 	}
 	defer service.Close()
-	cfg, err := service.Config()
-	if err != nil || !strings.EqualFold(cfg.ServiceStartName, "LocalSystem") {
-		return refused
-	}
-	argv, err := windows.DecomposeCommandLine(cfg.BinaryPathName)
-	if err != nil || len(argv) != 4 || !strings.EqualFold(argv[0], targetPath) || argv[1] != "service" || argv[2] != "run" || argv[3] != p.OwnerSID {
+	if err := validateUpdateService(service, targetPath, p.OwnerSID); err != nil {
 		return refused
 	}
 	ss, err := service.Query()
@@ -127,9 +121,18 @@ func runManagedMSIReplacement(j *msiCoreUpdateJournal, p msiCoreUpdatePrepared) 
 		}); err != nil {
 			return err
 		}
-		return publishProtectedServiceRecordWithACL(filepath.Join(j.directory.Name(), p.OperationID+".receipt.json"), result, msiCoreUpdateJournalSDDL)
+		publish := func() error {
+			return publishProtectedServiceRecordWithACL(filepath.Join(j.directory.Name(), p.OperationID+".receipt.json"), result, msiCoreUpdateJournalSDDL)
+		}
+		if rolledBack {
+			return publish()
+		}
+		if err := validateUpdateService(service, targetPath, p.OwnerSID); err != nil {
+			return err
+		}
+		return grantOwnerStartAndPublish(service.Handle, p.OwnerSID, publish)
 	}
-	return updateWindowsServiceLocked(ctx, service, updateExpectation{source: targetFile.Name(), version: p.Target.Version, sha256: p.Target.SHA256, keepKillSwitch: true}, false, nil, seal)
+	return updateWindowsServiceLocked(ctx, service, updateExpectation{source: targetFile.Name(), version: p.Target.Version, sha256: p.Target.SHA256, keepKillSwitch: true}, false, nil, p.OwnerSID, seal)
 }
 
 // A held service can be ready in Failed state, but only with the existing

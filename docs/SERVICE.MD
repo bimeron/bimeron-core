@@ -150,6 +150,24 @@ ACL; the command stops the service, waits for cleanup, and replaces the EXE. If
 the service was running, it restarts, but the VPN remains disconnected;
 explicitly call start <config>. If it was stopped, it stays stopped.
 
+The **updater** must include the Windows owner start migration. Desktop
+0.5.0 runs its bundled helper, and Core helpers through 0.6.1 lack this
+migration. Downloading a newer `-source` alone cannot upgrade the helper.
+
+The updated helper verifies the LocalSystem service command and checks the
+configured owner against the elevated caller's token. After readiness checks
+(or confirmation that a stopped service stayed stopped), it restores a missing
+`SERVICE_START` grant for that owner in the same elevated operation. This
+includes a grant removed manually. An explicit start deny blocks the grant
+and triggers rollback. Other permissions and startup settings stay intact.
+When another administrator or SYSTEM runs the command without proof of the
+owner, the update continues with a warning and leaves permissions unchanged.
+
+The managed MSI updater uses the authenticated owner from the prepared
+operation. It grants access only for the verified target. If receipt
+publication fails, it attempts to restore the previous DACL only while the
+updated entries still match. Receipt failures require reconciliation.
+
 With `-keep-kill-switch`, the command asks the running service, just before
 stopping it, to keep kill switch protection on that stop
 ([ADR 0041](adr/0041-kill-switch-across-service-updates.md)). The service then

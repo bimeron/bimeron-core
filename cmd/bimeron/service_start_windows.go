@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"runtime"
 	"unsafe"
@@ -47,19 +48,63 @@ func startOwnedService() error {
 }
 
 func grantOwnerStart(h windows.Handle, owner string) error {
-	sd, err := windows.GetSecurityInfo(h, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		return err
-	}
-	acl, _, err := sd.DACL()
+	return grantOwnerStartAndPublish(h, owner, nil)
+}
+
+func grantOwnerStartAndPublish(h windows.Handle, owner string, publish func() error) error {
+	return commitOwnerStart(owner, func() (*windows.ACL, error) {
+		sd, err := windows.GetSecurityInfo(h, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			return nil, err
+		}
+		acl, _, err := sd.DACL()
+		return acl, err
+	}, func(acl *windows.ACL) error {
+		return windows.SetSecurityInfo(h, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+	}, publish)
+}
+
+func commitOwnerStart(owner string, read func() (*windows.ACL, error), write func(*windows.ACL) error, publish func() error) error {
+	acl, err := read()
 	if err != nil {
 		return err
 	}
 	updated, err := ownerStartACL(acl, owner)
-	if err != nil || updated == acl {
+	if err != nil {
 		return err
 	}
-	return windows.SetSecurityInfo(h, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION, nil, nil, updated, nil)
+	if updated != acl {
+		if err := write(updated); err != nil {
+			return err
+		}
+	}
+	if publish == nil {
+		return nil
+	}
+	err = publish()
+	if err == nil || updated == acl {
+		return err
+	}
+	// A failed MSI receipt must not undo an intervening policy change.
+	current, readErr := read()
+	if readErr != nil || !sameServiceACEs(current, updated) {
+		return errors.Join(err, readErr, errors.New("cannot safely restore service DACL"))
+	}
+	return errors.Join(err, write(acl))
+}
+
+func sameServiceACEs(a, b *windows.ACL) bool {
+	if a == nil || b == nil || a.AceCount != b.AceCount {
+		return false
+	}
+	for i := uint32(0); i < uint32(a.AceCount); i++ {
+		var x, y *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(a, i, &x) != nil || windows.GetAce(b, i, &y) != nil ||
+			!bytes.Equal(unsafe.Slice((*byte)(unsafe.Pointer(x)), x.Header.AceSize), unsafe.Slice((*byte)(unsafe.Pointer(y)), y.Header.AceSize)) {
+			return false
+		}
+	}
+	return true
 }
 
 func ownerStartACL(acl *windows.ACL, owner string) (*windows.ACL, error) {
