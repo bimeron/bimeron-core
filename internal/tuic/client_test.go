@@ -633,6 +633,8 @@ func TestAssociationRotationDrainsOriginalPeer(t *testing.T) {
 			t.Fatal(err)
 		}
 		// FIN may arrive separately. Reading to EOF releases the only stream credit.
+		deadline, _ := ctx.Deadline()
+		_ = stream.SetReadDeadline(deadline)
 		frame, err := io.ReadAll(io.LimitReader(stream, 5))
 		if err != nil || !bytes.Equal(frame, binary.BigEndian.AppendUint16([]byte{version, 3}, id)) {
 			t.Fatalf("Dissociate %x, %v; want ID %d", frame, err, id)
