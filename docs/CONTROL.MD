@@ -749,9 +749,10 @@ wire format. Clients can identify older Core builds by the absence of
 
 On Windows, `dns_journal_pending_run_recover` stops startup when an adapter
 DNS journal remains, even if no NRPT rule remains. Retrying startup cannot
-clear the journal. Explicit network recovery can restore a confirmed change
-on the original adapter when the current DNS still matches the recorded
-value. It preserves any subsequent change by another administrator.
+clear the journal. Core withholds the live recovery identity. Explicit
+network recovery can restore a confirmed change on the original adapter
+when the current DNS still matches the recorded value. It preserves any
+subsequent change by another administrator.
 
 On Windows, `dns_restore_unconfirmed` means that Core recorded an intent to
 change adapter DNS but could not confirm the write. A `stop` request can

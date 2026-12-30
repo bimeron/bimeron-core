@@ -340,6 +340,10 @@ jobs:
         run: go test ./internal/systemvpn ./cmd/bimeron -run 'Test(Profile|CorruptProfileRecord|IKEv2Profile)' -count=1 -v
       - name: Check persistent Windows protection and DNS ownership
         run: go test -race ./internal/killswitch ./internal/windowsnet
+      - name: Check the read-only Windows broker experiment
+        run: go test -race -count=1 -tags brokerproof -run 'TestBroker|TestConditionalRecovery|TestReadiness|TestConditionalRepair|TestHeldRestore|TestRepairSession' ./core ./internal/control ./cmd/bimeron
+      - name: Exercise one-shot broker delivery on an in-memory pipe with a fake service
+        run: go test -race -count=1 -tags 'brokerproof brokerrecovery' -run 'TestBrokerRecovery|TestBrokerProofSameOwner' ./cmd/bimeron ./internal/control
       - name: Validate IKEv2 example without network changes
         run: go run ./cmd/bimeron validate examples/ikev2-windows.conf
       - name: Check Windows 386 RAS layout
