@@ -116,10 +116,12 @@ else
     if test "${BIMERON_LOCAL_PROMPT_TRANSPORT:-0}" = 1; then set -- "$@" -D BIMERON_LOCAL_PROMPT_TRANSPORT; fi
     swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" -module-name BimeronPacketTunnel "$@" -application-extension -parse-as-library apple/Shared/ProfileStore.swift apple/Shared/GeoDataSnapshot.swift apple/PacketTunnel/GeoDataCache.swift apple/PacketTunnel/StopAck.swift apple/PacketTunnel/PromptChannel.swift apple/PacketTunnel/ProviderNetworkEvidence.swift apple/PacketTunnel/PacketTunnelProvider.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework Network -framework Security -framework Foundation -Xlinker -e -Xlinker _NSExtensionMain -o "$EXT/MacOS/BimeronPacketTunnel"
 fi
-swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" apple/Shared/ProfileStore.swift apple/Control/SystemActivation.swift apple/Control/main.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework SystemExtensions -framework Security -framework Foundation -o "$APP/MacOS/BimeronControl"
+swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 -I "$APPLE_BUILD_DIR/bridge" apple/Shared/ProfileStore.swift apple/Control/InlineProfile.swift apple/Control/SystemActivation.swift apple/Control/main.swift "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -framework NetworkExtension -framework SystemExtensions -framework Security -framework Foundation -o "$APP/MacOS/BimeronControl"
 clang -target "$APPLE_TARGET" -isysroot "$SDK" -I "$APPLE_BUILD_DIR/bridge" apple/Tests/bridge.c "$APPLE_BUILD_DIR/bridge/libBimeronCore.a" -lresolv -lpthread -framework CoreFoundation -framework Security -framework Foundation -o "$APPLE_BUILD_DIR/bridge-test"
 if test "$APPLE_ARCH" = "$APPLE_HOST_ARCH"; then
     "$APPLE_BUILD_DIR/bridge-test"
+    swiftc -target "$APPLE_TARGET" -sdk "$SDK" -swift-version 5 apple/Control/InlineProfile.swift apple/Tests/InlineProfileTests.swift -o "$APPLE_BUILD_DIR/inline-profile-test"
+    "$APPLE_BUILD_DIR/inline-profile-test"
 else
     printf '%s\n' "C ABI test linked for $APPLE_ARCH; execution requires a native $APPLE_ARCH host."
 fi
