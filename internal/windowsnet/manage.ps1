@@ -81,9 +81,10 @@ function Rename-OwnedAdapter {
     }
 }
 switch ($taskConfig.action) {
- 'pending' {
+ { $_ -in 'pending','nrpt-pending' } {
     $rules = @(Get-DnsClientNrptRule | Where-Object { $_.Comment -and ($_.Comment.StartsWith($ownerPrefix) -or $_.Comment -match '^BimeronIKEv2DNS:[a-f0-9]{32}$') })
-    if ($rules.Count -or (Test-DnsJournal)) { 'pending' } else { 'clear' }
+    if ($rules.Count -or ($taskConfig.action -eq 'pending' -and (Test-DnsJournal))) { 'pending'; return }
+    'clear'
  }
  'inspect' {
     if (Test-DnsJournal) { throw 'dns_journal_pending_run_recover' }

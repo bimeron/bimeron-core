@@ -93,6 +93,9 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 		engine = core.New(options)
 	}
 	server := control.NewServer(engine)
+	if hold != nil {
+		server.ConditionalRecovery = engine.ConditionalRecovery
+	}
 	server.EnableWindowsNetworkObservation()
 	if wintun != nil {
 		server.WintunAdapterStatus = wintun.AdapterStatus
@@ -123,6 +126,8 @@ func (h windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 		}
 	}
 	if h.listen == nil {
+		wireBrokerProbe(server, h.owner)
+		defer observeBrokerAdmissions(server)()
 		path, storeErr := serviceDiagnosticStore(h.owner)
 		if storeErr == nil {
 			osVersion := windows.RtlGetVersion()

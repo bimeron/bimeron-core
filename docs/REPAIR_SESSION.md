@@ -354,10 +354,32 @@ Alternate-administrator UAC preserved the requesting user's service owner but
 could not open that owner's control pipe. The chosen minimal boundary is a
 separate Windows maintenance pipe, `Bimeron.Core.Readiness`, with a protected
 SYSTEM/Administrators-only DACL and go-winio's local, exclusive first-instance
-creation. It exposes only hello (build and instance) and status (state and
-instance). It never calls command dispatch, returns profile/session/network or
-authentication details, or accepts mutation commands. Requests and time are
-bounded. The broker validates canonical SCM configuration/owner/account, requires
+creation. Hello and status expose limited build, instance, capability and state data.
+Separate maintenance commands prepare and commit an update stop, finalize a
+guarded Restore, or conditionally remove an exact owned filter generation.
+For conditional recovery, the broker authenticates the GUI client SID and
+matches it against SCM registration even when a different administrator
+authorized elevation. It reads the capability and instance from the SCM
+PID-bound readiness hello, then submits the GUI's expected tuple on the same
+PID-bound endpoint. The service rechecks that tuple under lifecycle exclusion.
+
+The GUI obtains `recovery_identity` from the authenticated control `hello`.
+The readiness `hello` reports the contract and instance but omits the identity.
+An idle service reporting `residual` must still match its own installed WFP
+generation and complete inspection within five seconds. An update hold,
+busy lock, pending network state or inconclusive inspection can leave the
+identity absent. The last cleanup error alone does not determine eligibility.
+
+After removing the exact generation, the service checks network cleanup
+and installed filters again under the same locks. Pending routes, DNS work,
+remaining filters or an inconclusive read-back return `unknown` without
+repeating the removal. A clean read-back retires the stored failed-stop
+error `cleanup_failed_run_recover` and publishes `disconnected`. Other
+terminal errors remain visible. A recovered reply still requires a fresh
+service status check before the GUI reports readiness.
+
+Requests and time are bounded. The broker validates canonical SCM
+configuration/owner/account, requires
 Running with a nonzero PID, and matches the pipe server PID to SCM before reading
 responses. Hello and status must share the instance and an authoritative ready
 state. Repair-mode updater verification uses this same channel before committing
@@ -368,9 +390,8 @@ Alternatives: widening the main pipe to Administrators would grant cross-user
 control and expose user data; SCM Running alone would lose application readiness
 and IPC compatibility checks; GUI confirmation adds a new protocol and a GUI
 lifetime dependency; caller-token impersonation adds credential/token handling
-and Windows thread-affinity complexity. The dedicated read-only channel grants
-all elevated local administrators only the minimum build/state observation,
-rather than granting a broker temporary mutation access. It does not change the
+and Windows thread-affinity complexity. The dedicated channel confines administrative access to the maintenance protocol.
+It does not change the
 main pipe DACL (SYSTEM and authenticated owner only), IPC 1 or request ownership.
 
 Linux has no equivalent alternate-admin access failure: pkexec executes the
@@ -452,7 +473,13 @@ the operation.
 
 Recovery holds the installation lock, checks the control endpoints, restores
 owned DNS policy and checks for remaining DNS and split-default routes.
-It removes only the observed generation of filters, inside a WFP transaction.
+A DNS journal on any enumerated adapter, including a hidden one, blocks
+filter removal even when no NRPT rule remains. DNS recovery skips an
+unconfirmed intent. If Wintun teardown removes the adapter, Windows may
+also remove its registry key and journal. Recovery checks the remaining
+adapters and routes afresh and never replays the old intent on a new GUID.
+The broker removes only the observed generation of filters inside a WFP
+transaction.
 Cleanup proof precedes replacement or start. Success still requires matching
 service identity, IPC version and instance in the readiness responses.
 Rollback keeps its strict clean-exit requirement.

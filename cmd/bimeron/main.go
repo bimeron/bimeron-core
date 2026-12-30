@@ -71,6 +71,8 @@ func run(args []string) error {
 		return nil
 	case "repair-session":
 		return repairSessionCommand(args[1:])
+	case "repair-session-v3":
+		return brokerProbeCommand(args[1:])
 	case "document":
 		if len(args) != 1 {
 			return writeBridge(os.Stdout, bridgeResponse{}, fmt.Errorf("invalid arguments"))

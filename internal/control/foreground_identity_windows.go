@@ -59,6 +59,11 @@ func protectedObject(h windows.Handle) error {
 }
 
 func protectedDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
+	// Data/append, attributes/EA, delete-child, delete, WRITE_DAC/OWNER and generic writes.
+	return protectedAccess(sd, 0x500d0156)
+}
+
+func protectedAccess(sd *windows.SECURITY_DESCRIPTOR, writes uint32) error {
 	owner, _, err := sd.Owner()
 	if err != nil || owner == nil || !trustedFileOwner(owner.String()) {
 		return errForegroundIdentity
@@ -82,8 +87,7 @@ func protectedDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 			return errForegroundIdentity
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		// Data/append, attributes/EA, delete-child, delete, WRITE_DAC/OWNER and generic writes.
-		if uint32(ace.Mask)&0x500d0156 != 0 && !trustedFileOwner(sid.String()) {
+		if uint32(ace.Mask)&writes != 0 && !trustedFileOwner(sid.String()) {
 			return errForegroundIdentity
 		}
 	}
