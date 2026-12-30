@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"sync"
@@ -28,6 +29,15 @@ func Observe(ctx context.Context) (context.Context, *Attempt) {
 }
 
 func (a *Attempt) Suspected() bool { return a.suspected.Load() }
+
+// ObserveDial carries bootstrap addresses into one deferred handshake.
+// Concurrent connections must never share their failure evidence.
+func (a *Attempt) ObserveDial(ctx context.Context) (context.Context, *Attempt) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dial := &Attempt{localDNS: maps.Clone(a.localDNS)}
+	return context.WithValue(ctx, attemptKey{}, dial), dial
+}
 
 func Observing(ctx context.Context) bool { return ctx.Value(attemptKey{}) != nil }
 

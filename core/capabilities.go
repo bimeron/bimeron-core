@@ -12,6 +12,7 @@ import (
 // Capabilities describes what the current build supports on this platform.
 // A GUI should read these instead of assuming feature parity across targets.
 type Capabilities struct {
+	ExternalProbeContract              int `json:"external_probe_contract,omitempty"`
 	SSConfRedirectConsent              int `json:"ssconfRedirectConsent,omitempty"`
 	SSHOperation                       int `json:"sshOperation,omitempty"`
 	WindowsNetworkObservationContract  int `json:"windows_network_observation_contract,omitempty"`
@@ -127,6 +128,7 @@ func PlatformCapabilities() Capabilities {
 	}
 	switch runtime.GOOS {
 	case "windows", "linux":
+		c.ExternalProbeContract = 1
 		c.SSHOperation = 1
 		c.VPN = true
 		c.DomainSplit = true

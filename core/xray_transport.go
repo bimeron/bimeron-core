@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -12,7 +14,33 @@ import (
 	"golang.getoutline.org/sdk/transport"
 )
 
-type xrayTransport struct{ *xrayjson.Worker }
+type xrayTransport struct {
+	*xrayjson.Worker
+	tunnelOnly bool
+}
+
+// acceptedXrayTunnelOnly classifies the configuration already accepted by this worker.
+func acceptedXrayTunnelOnly(raw json.RawMessage) bool {
+	var profile struct{ Outbounds []struct{ Protocol string } }
+	if json.Unmarshal(raw, &profile) != nil || len(profile.Outbounds) == 0 {
+		return false
+	}
+	for _, out := range profile.Outbounds {
+		switch out.Protocol {
+		case "vless", "hysteria", "shadowsocks":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// CanProbeHostname allows a probe to pass the original hostname directly to DialStream.
+func (t *xrayTransport) CanProbeHostname() bool { return t.tunnelOnly }
+
+func (t *xrayTransport) proxyPath(ip netip.Addr) bool {
+	return t.tunnelOnly && ip.IsValid() && ip.Unmap() != netip.MustParseAddr(vpn.DNSAddress)
+}
 
 func (t *xrayTransport) DialStream(ctx context.Context, target string) (transport.StreamConn, error) {
 	conn, err := t.DialContext(ctx, "tcp", target)
@@ -154,7 +182,7 @@ func (p *xrayPacket) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
-func prepareXrayVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata) (*vpn.Handler, transport.StreamDialer, transport.PacketListener, func() error, error) {
+func prepareXrayVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata, diagnostic bool) (*vpn.Handler, transport.StreamDialer, transport.PacketListener, func() error, error) {
 	workerPath, directory, release, err := xrayjson.OpenSelf()
 	if err != nil {
 		return nil, nil, nil, nil, fault("xray_worker_unavailable", false)
@@ -165,12 +193,15 @@ func prepareXrayVPN(lifetime, ctx context.Context, c SessionConfig, path network
 	if err != nil {
 		return nil, nil, nil, nil, fault("xray_worker_start_failed", true)
 	}
-	client := &xrayTransport{worker}
-	if _, err := vpn.Check(ctx, client, client, c.DNS); err != nil {
-		worker.Close()
-		return nil, nil, nil, nil, fault("transport_check_failed", true)
+	client := &xrayTransport{Worker: worker, tunnelOnly: acceptedXrayTunnelOnly(c.xrayConfig)}
+	if diagnostic {
+		if _, err := vpn.Check(ctx, client, client, c.DNS); err != nil {
+			worker.Close()
+			return nil, nil, nil, nil, fault("transport_check_failed", true)
+		}
 	}
 	h := directHandler(lifetime, c, path, report, metadata)
+	h.ProxyPath = client.proxyPath
 	h.TCP, h.UDP = client, client
 	return h, client, client, worker.Close, nil
 }

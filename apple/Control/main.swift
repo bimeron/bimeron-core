@@ -20,25 +20,6 @@ if command == "activate" || command == "deactivate" {
     request.delegate = delegate; OSSystemExtensionManager.shared.submitRequest(request); dispatchMain()
 }
 
-func inlineProfile(_ path: String) throws -> Data {
-    let url = URL(fileURLWithPath: path)
-    let source = try String(contentsOf: url, encoding: .utf8)
-    var inKey = false
-    let lines = try source.components(separatedBy: .newlines).map { line -> String in
-        let text = line.trimmingCharacters(in: .whitespaces)
-        if text.hasPrefix("[") { inKey = text == "[AccessKey]" }
-        if inKey, let separator = text.firstIndex(of: "="), text[..<separator].trimmingCharacters(in: .whitespaces) == "File" {
-            let filename = text[text.index(after: separator)...].trimmingCharacters(in: .whitespaces)
-            let keyURL = filename.hasPrefix("/") ? URL(fileURLWithPath: filename) : url.deletingLastPathComponent().appendingPathComponent(filename)
-            let key = try String(contentsOf: keyURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.contains("\n"), !key.contains("\r") else { throw NSError(domain: "Bimeron", code: 1) }
-            return "Key = " + key
-        }
-        return line
-    }
-    return Data(lines.joined(separator: "\n").utf8)
-}
-
 NETunnelProviderManager.loadAllFromPreferences { managers, error in
     guard error == nil else { fail("cannot read VPN preferences; verify signing and provisioning") }
     let matches = (managers ?? []).filter { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerBundle }

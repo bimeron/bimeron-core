@@ -88,7 +88,7 @@ func TestLinuxEndpointEcho(t *testing.T) {
 		checkReply()
 		probe.ip = ipv4
 	}
-	firewall, err := linuxnet.Firewall("Bimeron", nil, false, false)
+	firewall, err := linuxnet.Firewall("Bimeron", nil, false, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

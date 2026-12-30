@@ -5,7 +5,10 @@ import (
 	"runtime"
 	"time"
 
+	"bimeron/internal/captiveportal"
 	"bimeron/internal/guard"
+	"bimeron/internal/proxy"
+	"golang.getoutline.org/sdk/transport"
 )
 
 const captivePortalEnabled = runtime.GOOS == "windows"
@@ -20,7 +23,7 @@ type captivePortalState struct {
 
 // beginPortalAttempt binds evidence to both the inspected outbound path and
 // the local interface snapshot used by recovery.
-func (e *Engine) beginPortalAttempt(path string) func() {
+func (e *Engine) beginPortalAttempt(path string) func(bool) {
 	e.mu.Lock()
 	local := e.network()
 	e.observePortalNetworkLocked(local)
@@ -32,10 +35,14 @@ func (e *Engine) beginPortalAttempt(path string) func() {
 	network.attempt++
 	attempt := network.attempt
 	e.mu.Unlock()
-	return func() {
+	return func(suspected bool) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if e.portal != network || network.attempt != attempt {
+			return
+		}
+		if !suspected {
+			e.clearPortalHintLocked()
 			return
 		}
 		e.observePortalNetworkLocked(e.network())
@@ -48,6 +55,25 @@ func (e *Engine) beginPortalAttempt(path string) func() {
 			e.emitLocked("captive_portal_suspected", "This network may require browser sign-in")
 		}
 	}
+}
+
+// A deferred HTTP CONNECT has no physical handshake during preparation.
+// Observe only the upstream dial already requested by the caller.
+type portalHTTPConnect struct {
+	*proxy.HTTPConnect
+	setup  *captiveportal.Attempt
+	report func(bool)
+}
+
+func (*portalHTTPConnect) CanProbeHostname() bool { return true }
+
+func (p *portalHTTPConnect) DialStream(ctx context.Context, target string) (transport.StreamConn, error) {
+	ctx, dial := p.setup.ObserveDial(ctx)
+	conn, err := p.HTTPConnect.DialStream(ctx, target)
+	if ctx.Err() != context.Canceled && (err == nil || dial.Suspected()) {
+		p.report(err != nil)
+	}
+	return conn, err
 }
 
 func (e *Engine) observePortalNetwork() {

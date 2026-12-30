@@ -70,7 +70,7 @@ func runCommand(ctx context.Context, name, input string, args ...string) ([]byte
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Stdin = strings.NewReader(input)
-	cmd.Env = append(os.Environ(), "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "LANG=C")
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "LANG=C"}
 	var out, diagnostics boundedBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &diagnostics

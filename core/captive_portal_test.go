@@ -3,14 +3,19 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"bimeron/internal/dnsconfig"
 )
 
 func TestCaptivePortalClearsDuringHeldFailure(t *testing.T) {
@@ -25,7 +30,7 @@ func TestCaptivePortalClearsDuringHeldFailure(t *testing.T) {
 		}
 		return "original"
 	}
-	e.beginPortalAttempt("original")()
+	e.beginPortalAttempt("original")(true)
 	if got := e.Status().NetworkHint; got != captivePortalHint {
 		t.Fatalf("NetworkHint = %q", got)
 	}
@@ -46,6 +51,44 @@ func TestCaptivePortalClearsDuringHeldFailure(t *testing.T) {
 				return
 			}
 		}
+	}
+}
+
+func TestCaptivePortalPublicStop(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	b := new(protectedBackend)
+	b.open = func(ctx context.Context) (session, error) {
+		close(entered)
+		<-ctx.Done()
+		<-release
+		return nil, ctx.Err()
+	}
+	e := testEngine(b)
+	e.network = func() string { return "fixture" }
+	ctx := testDeadline(t)
+	if err := e.Start(ctx, killSwitchConfig()); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop(ctx)
+	defer close(release)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	report := e.beginPortalAttempt("fixture")
+	report(true)
+	if e.Status().NetworkHint == "" {
+		t.Fatal("missing initial hint")
+	}
+	stop, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := e.Stop(stop); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	report(true)
+	if got := e.Status(); got.State != Stopping || got.NetworkHint != "" {
+		t.Fatal(got)
 	}
 }
 
@@ -87,28 +130,36 @@ func TestCaptivePortalStatusAndEvents(t *testing.T) {
 	checkStatus(false)
 	attemptA := e.beginPortalAttempt("path A")
 	attemptB := e.beginPortalAttempt("path A")
-	attemptA()
+	attemptA(true)
 	checkStatus(false)
 	if e.Status().State != Connecting || len(e.events) != 0 {
 		t.Fatal("superseded attempt changed state or emitted an event")
 	}
-	attemptB()
-	e.beginPortalAttempt("path A")()
+	attemptB(true)
+	e.beginPortalAttempt("path A")(true)
 	checkStatus(true)
 	countEvents(1)
+
+	attemptB(false)
+	checkStatus(true) // a superseded handshake cannot clear the current hint
+	e.beginPortalAttempt("path A")(false)
+	checkStatus(false)
+	e.beginPortalAttempt("path A")(true)
+	checkStatus(true)
+	countEvents(0)
 
 	e.transition(Connected, nil)
 	checkStatus(false)
 	e.transition(Reconnecting, nil)
-	e.beginPortalAttempt("path A")()
+	e.beginPortalAttempt("path A")(true)
 	checkStatus(true)
 	countEvents(0)
 
 	local = "network B"
 	e.observePortalNetwork()
-	attemptA()
+	attemptA(true)
 	checkStatus(false)
-	e.beginPortalAttempt("path B")()
+	e.beginPortalAttempt("path B")(true)
 	checkStatus(true)
 	countEvents(1)
 
@@ -116,12 +167,12 @@ func TestCaptivePortalStatusAndEvents(t *testing.T) {
 	// local interface address is unchanged.
 	e.beginPortalAttempt("new path B")
 	checkStatus(false)
-	e.beginPortalAttempt("new path B")()
+	e.beginPortalAttempt("new path B")(true)
 	countEvents(1)
 	e.transition(Stopping, nil)
 	checkStatus(false)
 	e.stopRequested = true
-	e.beginPortalAttempt("new path B")()
+	e.beginPortalAttempt("new path B")(true)
 	checkStatus(false)
 	countEvents(0)
 }
@@ -174,10 +225,10 @@ func TestCaptivePortalPhysicalHandshake(t *testing.T) {
 				return p, nil
 			}
 			suspected := false
-			cfg.portalAttempt = func(string) func() { return func() { suspected = true } }
+			cfg.portalAttempt = func(string) func(bool) { return func(value bool) { suspected = value } }
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			_, _, _, _, err = prepareVPN(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil)
+			_, _, _, _, err = prepareVPNTransport(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil, true)
 			if err == nil || !strings.Contains(err.Error(), "transport_check_failed") {
 				t.Fatalf("prepareVPN error = %v", err)
 			}
@@ -202,11 +253,60 @@ func TestCaptivePortalCertificateForAnotherName(t *testing.T) {
 		return Profile{Type: "http", HTTPServerName: "wrong-name.test", TCP: Endpoint{Host: "127.0.0.1", Port: port}}, nil
 	}
 	suspected := false
-	cfg.portalAttempt = func(string) func() { return func() { suspected = true } }
+	cfg.portalAttempt = func(string) func(bool) { return func(value bool) { suspected = value } }
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	_, _, _, _, err := prepareVPN(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil)
+	_, _, _, _, err := prepareVPNTransport(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil, true)
 	if err == nil || !suspected {
 		t.Fatalf("unexpected TLS result: error = %v, suspected = %v", err, suspected)
+	}
+}
+
+func TestPrepareVPNDefersProxyDial(t *testing.T) {
+	if !automaticReachability {
+		t.Skip("this platform checks the transport during setup")
+	}
+	cfg := probeSessionConfig(t, "127.0.0.1:443", "off")
+	var attempts atomic.Int32
+	path := networkPath{dialer: net.Dialer{Control: func(string, string, syscall.RawConn) error {
+		attempts.Add(1)
+		return errors.New("unexpected dial during setup")
+	}}}
+	ctx := t.Context()
+	h, _, _, _, err := prepareVPN(ctx, ctx, cfg, path, func(string, string) {}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if attempts.Load() != 0 {
+		t.Fatalf("setup made %d dial attempts", attempts.Load())
+	}
+}
+
+func TestPrepareVPNSetupError(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Resolve = func(context.Context) (Profile, error) { return Profile{}, errors.New("fixture failure") }
+	ctx := t.Context()
+	_, _, _, _, err := prepareVPN(ctx, ctx, cfg, networkPath{}, func(string, string) {}, nil)
+	if err == nil || !strings.Contains(err.Error(), "access_key_resolve_failed") {
+		t.Fatalf("setup error = %v", err)
+	}
+}
+
+func TestExplicitDoHFailure(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	cfg := DefaultConfig()
+	cfg.Resolve = func(context.Context) (Profile, error) {
+		return Profile{Type: "http", TCP: Endpoint{Host: "127.0.0.1", Port: server.Listener.Addr().(*net.TCPAddr).Port}}, nil
+	}
+	cfg.doh = []dnsconfig.DoHEndpoint{{URL: "https://resolver.test/dns-query", IPs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}}
+	err := CheckProfileDoH(t.Context(), cfg, nil)
+	if hits.Load() == 0 || err == nil || !strings.Contains(err.Error(), "doh_check_failed") {
+		t.Fatalf("hits = %d, error = %v", hits.Load(), err)
 	}
 }

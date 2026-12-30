@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -132,6 +133,7 @@ func TestNetstackTCPOutline(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewHandler(ctx)
+	h.ProxyPath = func(netip.Addr) bool { return true }
 	h.Stats = &telemetry.Counters{}
 	h.TCP = d
 	link := testStack(t, h)
@@ -159,7 +161,7 @@ func TestNetstackTCPOutline(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for {
 		snapshot := h.Stats.Snapshot()
-		if snapshot.BytesUp == 4 && snapshot.BytesDown == 4 && snapshot.TCPActive == 1 {
+		if h.ProxyDeliveries() > 0 && snapshot.BytesUp == 4 && snapshot.BytesDown == 4 && snapshot.TCPActive == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -192,6 +194,16 @@ func TestNetstackUDPOutline(t *testing.T) {
 		}
 		if err == nil {
 			reply := append(append([]byte{}, plain[:7]...), []byte("pong")...)
+			unrelated := append([]byte{}, reply...)
+			unrelated[4]++
+			wrong, writeErr := shadowsocks.Pack(make([]byte, 16384), unrelated, key)
+			if writeErr == nil {
+				_, writeErr = l.WriteTo(wrong, addr)
+			}
+			if writeErr != nil {
+				serverDone <- writeErr
+				return
+			}
 			encrypted, packErr := shadowsocks.Pack(make([]byte, 16384), reply, key)
 			err = packErr
 			if err == nil {
@@ -205,6 +217,7 @@ func TestNetstackUDPOutline(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewHandler(ctx)
+	h.ProxyPath = func(netip.Addr) bool { return true }
 	h.UDP = listener
 	h.DNS = []string{"1.1.1.1"}
 	h.Policy, _ = routing.Compile(routing.Config{Default: routing.Proxy})
@@ -221,6 +234,10 @@ func TestNetstackUDPOutline(t *testing.T) {
 	}
 	if err := <-serverDone; err != nil {
 		t.Fatal(err)
+	}
+	h.Close()
+	if h.ProxyDeliveries() != 1 {
+		t.Fatal(h.ProxyDeliveries())
 	}
 }
 func TestDirectUDPNetstack(t *testing.T) {
@@ -240,6 +257,7 @@ func TestDirectUDPNetstack(t *testing.T) {
 		}
 	}()
 	h := NewHandler(ctx)
+	h.ProxyPath = func(netip.Addr) bool { return true }
 	h.DirectUDP = transport.FuncPacketDialer(func(ctx context.Context, target string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "udp", l.LocalAddr().String())
 	})
@@ -254,6 +272,10 @@ func TestDirectUDPNetstack(t *testing.T) {
 	response := nextPacket(t, ctx, link)
 	if string(response[28:]) != "ping" {
 		t.Fatalf("wrong direct UDP packet: %x", response)
+	}
+	h.Close()
+	if h.ProxyDeliveries() != 0 {
+		t.Fatal(h.ProxyDeliveries())
 	}
 }
 
@@ -276,5 +298,35 @@ func TestDisableIPv6Policy(t *testing.T) {
 	_, action, err = h.target("[2001:db8::1]:443")
 	if err != nil || action != routing.Direct {
 		t.Fatal("IPv6 enable changed")
+	}
+}
+
+type deliveryResult struct {
+	n   int
+	err error
+}
+
+func (r deliveryResult) Write([]byte) (int, error) { return r.n, r.err }
+func TestDeliveryWriteResults(t *testing.T) {
+	old := NewHandler(t.Context())
+	defer old.Close()
+	current := NewHandler(t.Context())
+	defer current.Close()
+	for _, r := range []deliveryResult{{0, io.ErrClosedPipe}, {1, io.ErrClosedPipe}, {1, nil}, {0, nil}} {
+		w := deliveryWriter{r, old}
+		n, err := w.Write([]byte("ok"))
+		if n != r.n || err != r.err || old.ProxyDeliveries() != 0 {
+			t.Fatal(r, n, err)
+		}
+	}
+	w := deliveryWriter{deliveryResult{0, nil}, old}
+	_, _ = w.Write(nil)
+	if old.ProxyDeliveries() != 0 {
+		t.Fatal(old.ProxyDeliveries())
+	}
+	w = deliveryWriter{deliveryResult{2, nil}, old}
+	_, _ = w.Write([]byte("ok"))
+	if old.ProxyDeliveries() != 1 || current.ProxyDeliveries() != 0 {
+		t.Fatal("generation isolation")
 	}
 }

@@ -121,7 +121,7 @@ func cleanupFailed(err error) bool {
 		return true
 	}
 	var staged *stageError
-	return errors.As(err, &staged) && strings.HasSuffix(staged.code, "_run_recover")
+	return errors.As(err, &staged) && (staged.code == "dns_restore_unconfirmed" || strings.HasSuffix(staged.code, "_run_recover"))
 }
 
 // drain discards a reconnect request that arrived for an earlier wait.

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -55,10 +56,14 @@ type SetupTiming struct {
 }
 
 func run(ctx context.Context, c Config) ([]byte, error) { return executeScript(ctx, c, script) }
+
+var ErrDNSRestoreUnconfirmed = errors.New("dns_restore_unconfirmed")
+var ErrDNSJournalPending = errors.New("dns_journal_pending_run_recover")
+
 func executeScript(ctx context.Context, c Config, body string) ([]byte, error) {
 	payload, _ := json.Marshal(c)
 	// Payload contains validated network metadata only, never access keys.
-	source := "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }; $taskConfig = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString(payload) + "')) | ConvertFrom-Json\n" + body
+	source := "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; trap { if ($_.Exception.Message -ceq 'dns_restore_unconfirmed') { exit 73 }; if ($_.Exception.Message -ceq 'dns_journal_pending_run_recover') { exit 74 }; [Console]::Error.WriteLine($_.Exception.Message); exit 1 }; $taskConfig = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString(payload) + "')) | ConvertFrom-Json\n" + body
 	cmd, err := PowerShellCommand(ctx, source)
 	if err != nil {
 		return nil, err
@@ -69,6 +74,15 @@ func executeScript(ctx context.Context, c Config, body string) ([]byte, error) {
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("network operation timed out or cancelled")
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			switch exitErr.ExitCode() {
+			case 73:
+				return nil, ErrDNSRestoreUnconfirmed
+			case 74:
+				return nil, ErrDNSJournalPending
+			}
 		}
 		return nil, fmt.Errorf("Windows network operation failed: %s", strings.TrimSpace(stderr.String()))
 	}

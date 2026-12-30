@@ -63,7 +63,8 @@ type Status struct {
 	NextAttemptAt time.Time `json:",omitzero"`
 	// KillSwitch is KillSwitchActive or KillSwitchHolding while the run owns
 	// kill switch protection; omitted otherwise.
-	KillSwitch string `json:",omitempty"`
+	KillSwitch           string `json:",omitempty"`
+	InternetReachability string `json:",omitempty"`
 	// NetworkHint is an advisory signal for the current network.
 	NetworkHint string `json:",omitempty"`
 	// ResidualReason is ResidualUpdate when residual protection was kept on
@@ -356,6 +357,7 @@ func (e *Engine) transitionLocked(state State, err error) {
 			e.endpointEcho.retire()
 		}
 	}
+	e.status.InternetReachability = ""
 	e.status.State = state
 	e.status.Since = time.Now()
 	if err != nil {
@@ -412,6 +414,9 @@ func (e *Engine) report(code, message string) {
 func (e *Engine) Start(ctx context.Context, cfg SessionConfig) error {
 	if err := cfg.validate(); err != nil {
 		return err
+	}
+	if cfg.InboundPolicy != "" {
+		return problem.New("inbound_policy_unavailable", "strict inbound policy is unavailable").In("Interface").At("InboundPolicy")
 	}
 	if cfg.IKEv2 != nil {
 		ike := *cfg.IKEv2
@@ -629,6 +634,8 @@ func (e *Engine) stopLocked() *runResult {
 		e.retireDiagnosticAttemptLocked()
 		e.cancel()
 		if e.status.State != Stopping {
+			e.status.InternetReachability = ""
+			e.status.NetworkHint = ""
 			e.status.State = Stopping
 			e.status.Since = time.Now()
 			e.emitLocked("state", string(Stopping))
@@ -691,6 +698,13 @@ func (e *Engine) configureNativeCleanup(cfg *SessionConfig, claimed, commit func
 }
 
 func (e *Engine) run(ctx context.Context, cfg SessionConfig, r *runResult) {
+	cfg.reachability = func(value string) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.runResult == r && e.status.State == Connected {
+			e.status.InternetReachability = value
+		}
+	}
 	cfg.endpointChanged = func(endpoints sessionEndpoints) {
 		e.mu.Lock()
 		defer e.mu.Unlock()

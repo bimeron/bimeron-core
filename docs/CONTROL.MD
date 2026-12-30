@@ -668,8 +668,12 @@ returns a private, link-local, or shared-space address, Core also needs a
 failed handshake to that endpoint in the same connection attempt.
 Core emits `captive_portal_suspected`
 once for the current network and omits the field after reaching `connected`,
-on network change, or when stopping. Consumers can read `status` after the
-event and display the sign-in instructions from ADR 0042.
+on network change, or when stopping. With deferred HTTP CONNECT, the first
+upstream handshake may happen after `connected`. A failed handshake can
+then set the hint until a successful upstream connection, a network change
+or stop. This observation sends no extra traffic, including when external
+probes are disabled. Consumers can read `status` after the event and display
+the sign-in instructions from ADR 0042.
 
 The hint leaves kill switch protection in place. The user can disconnect,
 sign in through a browser, and reconnect. See [ADR 0042](adr/0042-always-on-vpn-at-boot.md).
@@ -742,6 +746,24 @@ type, identifier, sequence, and random payload. Core keeps the installed
 kill-switch rules in effect. Existing TCP diagnostics retain their original
 wire format. Clients can identify older Core builds by the absence of
 `endpoint_ping_version`.
+
+On Windows, `dns_journal_pending_run_recover` stops startup when an adapter
+DNS journal remains, even if no NRPT rule remains. Retrying startup cannot
+clear the journal. Explicit network recovery can restore a confirmed change
+on the original adapter when the current DNS still matches the recorded
+value. It preserves any subsequent change by another administrator.
+
+On Windows, `dns_restore_unconfirmed` means that Core recorded an intent to
+change adapter DNS but could not confirm the write. A `stop` request can
+return `session_stop_failed` with this code in `status.LastError`.
+DNS recovery leaves the unconfirmed adapter settings and journal untouched.
+Confirmed changes on other adapters remain eligible for recovery.
+
+Tunnel teardown still closes Wintun after a cleanup failure. Windows may
+remove the adapter's registry key, including its DNS journal, with the
+device. A replacement adapter with a different GUID has its own settings.
+Check the original adapter's DNS settings if it still exists. A missing
+journal alone does not prove that DNS was restored.
 
 ### SSConf redirect consent
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"bimeron/internal/guard"
+	"bimeron/internal/vpn"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -27,13 +28,20 @@ var errNoSuchName = errors.New("WireGuard name does not exist")
 // other traffic. Each resolver gets one bounded exchange. A resolver that
 // answers neither question moves the lookup to the next one; a validated
 // NXDOMAIN ends it.
-func (c *Client) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+func (c *Client) lookup(ctx context.Context, host string, probe bool) ([]netip.Addr, error) {
 	name, err := dnsmessage.NewName(strings.TrimSuffix(host, ".") + ".")
 	if err != nil {
 		return nil, errResolve
 	}
 	if c.DoH != nil {
-		return c.lookupDoH(ctx, name)
+		resolver := c.DoH
+		if probe {
+			resolver = c.probeDoH
+			if resolver == nil {
+				return nil, ErrBlocked
+			}
+		}
+		return lookupDoH(ctx, resolver, name)
 	}
 	if len(c.dns) == 0 {
 		return nil, errResolve
@@ -41,6 +49,12 @@ func (c *Client) lookup(ctx context.Context, host string) ([]netip.Addr, error) 
 	for _, server := range c.dns {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if probe {
+			server = netip.AddrPortFrom(server.Addr().Unmap(), server.Port())
+			if !c.probeAllows(server.Addr()) {
+				continue
+			}
 		}
 		ips, err := c.exchange(ctx, server, name)
 		switch {
@@ -55,7 +69,7 @@ func (c *Client) lookup(ctx context.Context, host string) ([]netip.Addr, error) 
 	return nil, errResolve
 }
 
-func (c *Client) lookupDoH(ctx context.Context, name dnsmessage.Name) ([]netip.Addr, error) {
+func lookupDoH(ctx context.Context, resolver *vpn.DoHResolver, name dnsmessage.Name) ([]netip.Addr, error) {
 	var ips []netip.Addr
 	for _, kind := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
 		id, err := newID(nil)
@@ -66,7 +80,7 @@ func (c *Client) lookupDoH(ctx context.Context, name dnsmessage.Name) ([]netip.A
 		if err != nil {
 			return nil, err
 		}
-		raw, err := c.DoH.Exchange(ctx, packet)
+		raw, err := resolver.Exchange(ctx, packet)
 		if err != nil {
 			continue
 		}

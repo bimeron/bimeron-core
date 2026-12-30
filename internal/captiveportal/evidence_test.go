@@ -55,3 +55,15 @@ func BenchmarkCaptivePortalEvidence(b *testing.B) {
 		}
 	}
 }
+
+func TestDeferredDialKeepsOnlyBootstrapEvidence(t *testing.T) {
+	ctx, setup := Observe(t.Context())
+	Resolved(ctx, "proxy.test", "192.168.10.2:443")
+	first, a := setup.ObserveDial(t.Context())
+	Failed(first, "192.168.10.2:443", false)
+	second, b := setup.ObserveDial(t.Context())
+	Failed(second, "192.168.10.3:443", false)
+	if !a.Suspected() || b.Suspected() || setup.Suspected() {
+		t.Fatal("deferred evidence mixed")
+	}
+}
