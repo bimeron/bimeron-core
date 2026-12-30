@@ -1,5 +1,15 @@
 {
   "codes": {
+    "inbound_policy_requires_kill_switch": {
+      "kind": "config",
+      "en": "InboundPolicy requires packet VPN with KillSwitch enabled",
+      "ru": "InboundPolicy требует пакетного VPN с включённым KillSwitch"
+    },
+    "inbound_policy_unavailable": {
+      "kind": "config",
+      "en": "Strict inbound policy is unavailable",
+      "ru": "Строгая политика входящего трафика недоступна"
+    },
     "doh_bootstrap_required": {
       "kind": "config",
       "en": "DoH requires DoHBootstrap",

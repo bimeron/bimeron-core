@@ -94,7 +94,7 @@ func TestForwardingRuleLifecycle(t *testing.T) {
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			if err := f.Transaction(func() error {
-				_, err := arm(f, stage.luid, "test-app", plan, stage.on)
+				_, err := arm(f, stage.luid, "test-app", plan, stage.on, false)
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -142,7 +142,7 @@ func TestForwardingRuleLifecycle(t *testing.T) {
 				// Fail the first forwarding rule after installing the ALE rules.
 				f.failAt = f.adds + len(f.rules) - count + 1
 				if err := f.Transaction(func() error {
-					_, err := arm(f, stage.luid, "test-app", plan, true)
+					_, err := arm(f, stage.luid, "test-app", plan, true, false)
 					return err
 				}); err == nil {
 					t.Fatal("replacement unexpectedly succeeded")
@@ -167,7 +167,7 @@ func BenchmarkPacketKillSwitchReplacement(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if err := f.Transaction(func() error {
-					_, err := arm(f, 42, "test-app", plan, mode == "vpn-only")
+					_, err := arm(f, 42, "test-app", plan, mode == "vpn-only", false)
 					return err
 				}); err != nil {
 					b.Fatal(err)
@@ -181,7 +181,7 @@ func TestPersistentFiltersAndOwnedCleanup(t *testing.T) {
 	f := &fakeAPI{rules: []*wf.Rule{priorRule(), other}}
 	plan, _ := Plan(nil, false)
 	var g *Guard
-	err := f.Transaction(func() error { var e error; g, e = arm(f, 42, "test-app", plan, false); return e })
+	err := f.Transaction(func() error { var e error; g, e = arm(f, 42, "test-app", plan, false, false); return e })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestAtomicInstallAndRemoveFailureKeepProtection(t *testing.T) {
 	plan, _ := Plan(nil, false)
 	for _, failAt := range []int{1, 5, 15} {
 		f := &fakeAPI{rules: []*wf.Rule{old}, failAt: failAt}
-		err := f.Transaction(func() error { _, e := arm(f, 42, "test-app", plan, false); return e })
+		err := f.Transaction(func() error { _, e := arm(f, 42, "test-app", plan, false, false); return e })
 		if err == nil || !reflect.DeepEqual(f.rules, []*wf.Rule{old}) {
 			t.Fatal("failed update lost old protection", failAt)
 		}
@@ -271,7 +271,7 @@ func TestCoreExceptionRequiresAdministrativeToken(t *testing.T) {
 		Conditions: []*wf.Match{{Field: wf.FieldALEAppID, Op: wf.MatchTypeEqual, Value: "test-app"}}}
 	f := &fakeAPI{rules: []*wf.Rule{legacy}}
 	plan, _ := Plan(nil, false)
-	if err := f.Transaction(func() error { _, e := arm(f, 42, "test-app", plan, false); return e }); err != nil {
+	if err := f.Transaction(func() error { _, e := arm(f, 42, "test-app", plan, false, false); return e }); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range f.rules {
@@ -315,7 +315,7 @@ func armFake(t *testing.T, f *fakeAPI, luid uint64) *Guard {
 		t.Fatal(err)
 	}
 	var g *Guard
-	if err = f.Transaction(func() error { var e error; g, e = arm(f, luid, "test-app", plan, false); return e }); err != nil {
+	if err = f.Transaction(func() error { var e error; g, e = arm(f, luid, "test-app", plan, false, false); return e }); err != nil {
 		t.Fatal(err)
 	}
 	return g
@@ -423,7 +423,7 @@ func TestLiveCoreExceptionCondition(t *testing.T) {
 	plan, _ := Plan(nil, false)
 	abort := errors.New("abort")
 	err = s.Transaction(func() error {
-		if _, e := arm(s, 1, app, plan, true); e != nil {
+		if _, e := arm(s, 1, app, plan, true, false); e != nil {
 			return e
 		}
 		rules, e := owned(s)
@@ -454,7 +454,7 @@ func TestPacketKillSwitchExceptionRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &fakeAPI{}
-	if _, err := arm(f, 42, "test-app", plan, false); err != nil {
+	if _, err := arm(f, 42, "test-app", plan, false, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -599,10 +599,57 @@ func TestRecoverGeneration(t *testing.T) {
 		t.Fatal("consumed generation accepted")
 	}
 }
+
+func TestStrictPacketRuleEmission(t *testing.T) {
+	type record struct {
+		weight     uint64
+		allow      bool
+		conditions []*wf.Match
+	}
+	core := []*wf.Match{{Field: wf.FieldALEAppID, Op: wf.MatchTypeEqual, Value: "core"}}
+	for _, luid := range []uint64{0, 42, 43} {
+		for _, forward := range []bool{false, true} {
+			for _, disableIPv6 := range []bool{false, true} {
+				plan := []EgressRule{{netip.MustParsePrefix("192.0.2.0/24"), true, 10}, {netip.MustParsePrefix("0.0.0.0/0"), true, 2}, {netip.MustParsePrefix("::/0"), !disableIPv6, 2}}
+				collect := func(strict bool) map[wf.LayerID][]record {
+					out := map[wf.LayerID][]record{}
+					err := emitPacketRules(luid, core, plan, forward, strict, func(l wf.LayerID, w uint64, a bool, c ...*wf.Match) error {
+						out[l] = append(out[l], record{w, a, c})
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out
+				}
+				legacy, strict := collect(false), collect(true)
+				want := []record{{2, true, []*wf.Match{{Field: wf.FieldFlags, Op: wf.MatchTypeFlagsAllSet, Value: wf.ConditionFlagIsLoopback}}}}
+				if luid != 0 {
+					want = append(want, record{1, true, []*wf.Match{{Field: wf.FieldIPLocalInterface, Op: wf.MatchTypeEqual, Value: luid}}})
+				}
+				want = append(want, record{})
+				for _, l := range []wf.LayerID{wf.LayerALEAuthRecvAcceptV4, wf.LayerALEAuthRecvAcceptV6} {
+					if !reflect.DeepEqual(strict[l], want) {
+						t.Fatalf("LUID %d layer %v: got %+v, want %+v", luid, l, strict[l], want)
+					}
+					if len(legacy[l]) <= len(want) {
+						t.Fatal("missing legacy inbound rules")
+					}
+					delete(legacy, l)
+					delete(strict, l)
+				}
+				if !reflect.DeepEqual(strict, legacy) {
+					t.Fatal("strict changed another layer")
+				}
+			}
+		}
+	}
+}
+
 func TestGuardReplacementFailureAndRetry(t *testing.T) {
 	install := func(f *fakeAPI, plan []EgressRule) error {
 		return f.Transaction(func() error {
-			_, err := arm(f, 42, "test-app", plan, true)
+			_, err := arm(f, 42, "test-app", plan, true, false)
 			return err
 		})
 	}

@@ -30,7 +30,9 @@ type linuxPlatform struct {
 var _ protectedPlatform = (*linuxPlatform)(nil)
 
 func newPlatform(c SessionConfig) platform {
-	return &linuxPlatform{killSwitch: c.KillSwitch, name: c.Name, policy: c.Policy, disableIPv6: c.DisableIPv6, manager: linuxnet.NewManager()}
+	manager := linuxnet.NewManager()
+	manager.StrictInbound = c.Mode == "vpn" && c.IKEv2 == nil && c.KillSwitch && c.InboundPolicy == "strict"
+	return &linuxPlatform{killSwitch: c.KillSwitch, name: c.Name, policy: c.Policy, disableIPv6: c.DisableIPv6, manager: manager}
 }
 func (p *linuxPlatform) Acquire(ctx context.Context) (func(), error) {
 	if err := linuxnet.Requirements(p.killSwitch); err != nil {
