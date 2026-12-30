@@ -743,7 +743,23 @@ kill-switch rules in effect. Existing TCP diagnostics retain their original
 wire format. Clients can identify older Core builds by the absence of
 `endpoint_ping_version`.
 
-On Windows, `dns_restore_unconfirmed` means that Core recorded a DNS change but could not verify completion. Recovery preserves the affected adapter settings and journal. Check the tunnel adapter DNS settings before reconnecting. Confirmed changes on other adapters remain eligible for recovery.
+On Windows, `dns_journal_pending_run_recover` stops startup when an adapter
+DNS journal remains, even if no NRPT rule remains. Retrying startup cannot
+clear the journal. Explicit network recovery can restore a confirmed change
+on the original adapter when the current DNS still matches the recorded
+value. It preserves any subsequent change by another administrator.
+
+On Windows, `dns_restore_unconfirmed` means that Core recorded an intent to
+change adapter DNS but could not confirm the write. A `stop` request can
+return `session_stop_failed` with this code in `status.LastError`.
+DNS recovery leaves the unconfirmed adapter settings and journal untouched.
+Confirmed changes on other adapters remain eligible for recovery.
+
+Tunnel teardown still closes Wintun after a cleanup failure. Windows may
+remove the adapter's registry key, including its DNS journal, with the
+device. A replacement adapter with a different GUID has its own settings.
+Check the original adapter's DNS settings if it still exists. A missing
+journal alone does not prove that DNS was restored.
 
 ### SSConf redirect consent
 

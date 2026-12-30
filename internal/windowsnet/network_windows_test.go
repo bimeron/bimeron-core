@@ -358,6 +358,49 @@ func TestDNSRestoreUnconfirmedBoundary(t *testing.T) {
 	}
 }
 
+func TestInspectConfirmedDNSJournalWithoutNRPT(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), fixtureTimeout)
+	defer cancel()
+	body := `
+$global:rules = @()
+$global:interfaceState.BimeronCoreDnsOperation = '{"phase":"confirmed"}'
+function Run-Action { & {` + script + `} }
+$caught = ''
+try { $null = Run-Action } catch { $caught = $_.Exception.Message }
+@{code=$caught; journal=$global:interfaceState.BimeronCoreDnsOperation} | ConvertTo-Json -Compress`
+	result := mocked(t, Config{Action: "inspect"}, body)
+	if result["code"] != ErrDNSJournalPending.Error() || result["journal"] != `{"phase":"confirmed"}` {
+		t.Fatal(result)
+	}
+	if _, err := executeScript(ctx, Config{Action: "inspect"}, "throw 'dns_journal_pending_run_recover'"); err != ErrDNSJournalPending {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoverConfirmedDNSJournalWithoutNRPT(t *testing.T) {
+	for _, current := range []string{"198.18.0.2", "192.0.2.9"} {
+		body := `$global:rules=@()
+$global:interfaceState.NameServer='` + current + `'
+$global:interfaceState.BimeronCoreDnsOperation='{"phase":"confirmed","guid":"10000000-2000-3000-4000-500000000001","index":42,"before":"192.0.2.1","applied":"198.18.0.2"}'
+function Run-Action { & {` + script + `} }
+$before=Run-Action
+$taskConfig.action='recover'
+Run-Action
+Run-Action
+$taskConfig.action='pending'
+$after=Run-Action
+@{before=$before;after=$after;dns=$global:interfaceState.NameServer;removed=$global:removedDns.Count} | ConvertTo-Json -Compress`
+		r := mocked(t, Config{Action: "pending"}, body)
+		want := current
+		if current == "198.18.0.2" {
+			want = "192.0.2.1"
+		}
+		if r["before"] != "pending" || r["after"] != "clear" || r["dns"] != want || r["removed"] != float64(0) {
+			t.Fatal(r)
+		}
+	}
+}
+
 func TestInspectAndPendingSeeJournalWithoutNrpt(t *testing.T) {
 	body := `$global:rules = @()
     function Run-Action { & {` + script + `} }

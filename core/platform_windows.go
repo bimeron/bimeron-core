@@ -128,26 +128,35 @@ func (p *windowsPlatform) Inspect(ctx context.Context, name string, startup bool
 	}
 	s, err := windowsnet.ObserveWithIdleAdapter(ctx, name, startup, idle, idle != (windows.GUID{}) && p.wintunMode != WintunPerConnect)
 	if err != nil {
-		if errors.Is(err, windowsnet.ErrDNSRestoreUnconfirmed) {
-			return networkPath{}, fault("dns_restore_unconfirmed", false)
-		}
-		if strings.Contains(err.Error(), "DNS recovery failed") {
-			return networkPath{}, fault("dns_recovery_failed", false)
-		}
-		if strings.Contains(err.Error(), "Tunnel adapter disappeared") {
-			return networkPath{}, fault("tunnel_adapter_lost", false)
-		}
-		if strings.Contains(err.Error(), "Tunnel name is already in use") {
-			return networkPath{}, fault("adapter_name_in_use", false)
-		}
-		if strings.Contains(err.Error(), "Existing NRPT rules") {
-			return networkPath{}, fault("conflicting_dns_policy", false)
-		}
-		return networkPath{}, fault("network_inspect_failed", true)
+		return networkPath{}, windowsInspectionError(err)
 	}
 	identity, _ := json.Marshal(s)
 	return networkPath{identity: string(identity), dns: s.DNS, echo: s.EchoIngress, dialer: net.Dialer{Timeout: 15 * time.Second, Control: windowsnet.BoundDialer(s)}}, nil
 }
+
+func windowsInspectionError(err error) error {
+	if errors.Is(err, windowsnet.ErrDNSJournalPending) {
+		return fault(windowsnet.ErrDNSJournalPending.Error(), false)
+	}
+
+	if errors.Is(err, windowsnet.ErrDNSRestoreUnconfirmed) {
+		return fault("dns_restore_unconfirmed", false)
+	}
+	if strings.Contains(err.Error(), "DNS recovery failed") {
+		return fault("dns_recovery_failed", false)
+	}
+	if strings.Contains(err.Error(), "Tunnel adapter disappeared") {
+		return fault("tunnel_adapter_lost", false)
+	}
+	if strings.Contains(err.Error(), "Tunnel name is already in use") {
+		return fault("adapter_name_in_use", false)
+	}
+	if strings.Contains(err.Error(), "Existing NRPT rules") {
+		return fault("conflicting_dns_policy", false)
+	}
+	return fault("network_inspect_failed", true)
+}
+
 func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRouter, report func(string, string)) (result link, err error) {
 	owned := &cleanup{}
 	defer func() {

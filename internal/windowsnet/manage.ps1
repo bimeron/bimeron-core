@@ -86,7 +86,7 @@ switch ($taskConfig.action) {
     if ($rules.Count -or (Test-DnsJournal)) { 'pending' } else { 'clear' }
  }
  'inspect' {
-    if (Test-DnsJournal) { throw 'DNS journal requires recovery. Run bimeron recover.' }
+    if (Test-DnsJournal) { throw 'dns_journal_pending_run_recover' }
     # Recover stale Bimeron DNS policy before checking for conflicting policies.
     try {
       $rules = @(Get-DnsClientNrptRule)
