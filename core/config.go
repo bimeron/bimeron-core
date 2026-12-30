@@ -94,11 +94,10 @@ type SessionConfig struct {
 	// stats is injected by Engine.Start and shared by every handler generation.
 	stats *telemetry.Counters
 	// endpointChanged publishes only transport addresses to local session status.
-	endpointChanged       func(sessionEndpoints)
-	automaticReachability bool
-	externalProbeURLs     []string
-	reachability          func(string)
-	portalAttempt         func(string) func()
+	endpointChanged   func(sessionEndpoints)
+	externalProbeURLs []string
+	reachability      func(string)
+	portalAttempt     func(string) func()
 }
 
 func DefaultConfig() SessionConfig {

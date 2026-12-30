@@ -142,7 +142,6 @@ func (b *vpnBackend) Open(ctx context.Context, c SessionConfig, report func(stri
 	if err != nil {
 		return nil, err
 	}
-	c.automaticReachability = runtime.GOOS == "windows" || runtime.GOOS == "linux"
 	h, tcp, udp, closeTransport, err := prepareVPN(ctx, setupCtx, c, path, report, b.metadata)
 	if err != nil {
 		return nil, err
@@ -191,8 +190,11 @@ func CheckProfileDoH(ctx context.Context, c SessionConfig, prompt sshtunnel.Prom
 	return err
 }
 
+// Only platforms with the joined monitor defer checks until after setup.
+const automaticReachability = runtime.GOOS == "windows" || runtime.GOOS == "linux"
+
 func prepareVPN(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata) (_ *vpn.Handler, _ transport.StreamDialer, _ transport.PacketListener, _ func() error, result error) {
-	return prepareVPNTransport(lifetime, ctx, c, path, report, metadata, false)
+	return prepareVPNTransport(lifetime, ctx, c, path, report, metadata, !automaticReachability)
 }
 
 func prepareVPNTransport(lifetime, ctx context.Context, c SessionConfig, path networkPath, report func(string, string), metadata *vpn.DNSMetadata, diagnostic bool) (_ *vpn.Handler, _ transport.StreamDialer, _ transport.PacketListener, _ func() error, result error) {
@@ -488,7 +490,7 @@ func (s *vpnSession) Wait(ctx context.Context) error {
 	generation, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var reach reachabilityWindow
-	if s.cfg.automaticReachability {
+	if automaticReachability {
 		monitor.probe = nil
 		if peer, ok := s.tcp.(interface{ Probe(context.Context) error }); ok {
 			monitor.probe = peer.Probe
@@ -515,7 +517,7 @@ func (s *vpnSession) Wait(ctx context.Context) error {
 		if err := monitor.step(ctx, now); err != nil {
 			return err
 		}
-		if due && s.cfg.automaticReachability {
+		if due && automaticReachability {
 			reach.step(generation, now)
 		}
 	}

@@ -217,6 +217,9 @@ func TestCaptivePortalCertificateForAnotherName(t *testing.T) {
 }
 
 func TestPrepareVPNDefersProxyDial(t *testing.T) {
+	if !automaticReachability {
+		t.Skip("this platform checks the transport during setup")
+	}
 	cfg := probeSessionConfig(t, "127.0.0.1:443", "off")
 	var attempts atomic.Int32
 	path := networkPath{dialer: net.Dialer{Control: func(string, string, syscall.RawConn) error {

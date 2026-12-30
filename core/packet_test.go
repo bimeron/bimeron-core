@@ -4,9 +4,45 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"net"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestPacketEngineRejectsUnavailableUpstreamBeforeConnected(t *testing.T) {
+	if automaticReachability {
+		t.Skip("this platform defers reachability checks")
+	}
+	cfg := probeSessionConfig(t, "127.0.0.1:443", "")
+	engine, port, err := NewPacketEngine(Options{}, PacketOptions{MTU: cfg.MTU, Outbound: func(context.Context) (PacketNetwork, error) {
+		return PacketNetwork{Identity: "fixture", Dialer: net.Dialer{Control: func(string, string, syscall.RawConn) error {
+			return errors.New("unavailable HTTP upstream")
+		}}}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer port.Close()
+	ctx := testDeadline(t)
+	if err := engine.Start(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Stop(context.Background())
+	for {
+		select {
+		case event := <-engine.Events():
+			if event.State == Connected || event.Code == "packet_adapter_ready" {
+				t.Fatalf("unverified transport: %+v", event)
+			}
+			if event.LastError == "transport_check_failed" {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("missing transport failure: %+v", engine.Status())
+		}
+	}
+}
 
 func packetChecksum(b []byte) uint16 {
 	var sum uint32
