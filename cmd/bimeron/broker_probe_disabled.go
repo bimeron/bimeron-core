@@ -2,10 +2,6 @@
 
 package main
 
-import (
-	"bimeron/internal/control"
-	"errors"
-)
+import "errors"
 
-func wireBrokerProbe(*control.Server, string) {}
-func brokerProbeCommand([]string) error       { return errors.New("unknown command") }
+func brokerProbeCommand([]string) error { return errors.New("unknown command") }
