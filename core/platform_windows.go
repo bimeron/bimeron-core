@@ -128,6 +128,9 @@ func (p *windowsPlatform) Inspect(ctx context.Context, name string, startup bool
 	}
 	s, err := windowsnet.ObserveWithIdleAdapter(ctx, name, startup, idle, idle != (windows.GUID{}) && p.wintunMode != WintunPerConnect)
 	if err != nil {
+		if errors.Is(err, windowsnet.ErrDNSRestoreUnconfirmed) {
+			return networkPath{}, fault("dns_restore_unconfirmed", false)
+		}
 		if strings.Contains(err.Error(), "DNS recovery failed") {
 			return networkPath{}, fault("dns_recovery_failed", false)
 		}
@@ -149,7 +152,7 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	owned := &cleanup{}
 	defer func() {
 		if err != nil {
-			if cleanupErr := owned.Close(); cleanupErr != nil {
+			if cleanupErr := owned.Close(); cleanupErr != nil && err.Error() != "dns_restore_unconfirmed" {
 				err = cleanupErr
 			}
 		}
@@ -286,6 +289,9 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 		err := windowsnet.Cleanup(nc)
 		if err != nil {
 			canRetain = false
+			if errors.Is(err, windowsnet.ErrDNSRestoreUnconfirmed) {
+				return fault("dns_restore_unconfirmed", false)
+			}
 		}
 		return err
 	})
@@ -296,6 +302,9 @@ func (p *windowsPlatform) Open(ctx context.Context, c SessionConfig, h *flowRout
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, context.Canceled
+		}
+		if errors.Is(err, windowsnet.ErrDNSRestoreUnconfirmed) {
+			return nil, fault("dns_restore_unconfirmed", false)
 		}
 		if strings.Contains(err.Error(), "effective NRPT policy") {
 			// The session rule was installed but Windows does not apply it,
