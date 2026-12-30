@@ -105,22 +105,45 @@ func updateWindowsServiceGuarded(ctx context.Context, s *mgr.Service, expect upd
 		return fmt.Errorf("another service update is running")
 	}
 	defer windows.ReleaseMutex(lock)
-	return updateWindowsServiceLocked(ctx, s, expect, forceActivate, guard, nil)
+	return updateWindowsServiceLocked(ctx, s, expect, forceActivate, guard, "", nil)
 }
 
-// The caller owns the existing update mutex on its locked OS thread.
-func updateWindowsServiceLocked(ctx context.Context, s *mgr.Service, expect updateExpectation, forceActivate bool,
-	guard *restoreIntent, seal func(rolledBack bool, verifyHeld func(context.Context, string) error) error) (err error) {
+func updateServiceOwner(config mgr.Config, target string) (string, error) {
+	argv, err := windows.DecomposeCommandLine(config.BinaryPathName)
+	if err != nil || len(argv) != 4 || argv[1] != "service" || argv[2] != "run" ||
+		!strings.EqualFold(argv[0], target) || !strings.EqualFold(config.ServiceStartName, "LocalSystem") ||
+		config.ServiceType != windows.SERVICE_WIN32_OWN_PROCESS {
+		return "", errors.New("unexpected installed service configuration")
+	}
+	sid, err := windows.StringToSid(argv[3])
+	if err != nil || sid.String() != argv[3] {
+		return "", errors.New("invalid installed service owner")
+	}
+	return argv[3], nil
+}
+
+func updateOwnerConfirmed(owner, caller string) bool {
+	return owner != "" && caller == owner && owner != "S-1-5-18"
+}
+
+func validateUpdateService(s *mgr.Service, target, owner string) error {
 	config, err := s.Config()
 	if err != nil {
 		return err
 	}
-	argv, err := windows.DecomposeCommandLine(config.BinaryPathName)
-	if err != nil || len(argv) != 4 || argv[1] != "service" || argv[2] != "run" {
-		return fmt.Errorf("unexpected installed service command")
+	actual, err := updateServiceOwner(config, target)
+	if err != nil || actual != owner {
+		return errors.New("service identity changed during update")
 	}
-	if _, err = windows.StringToSid(argv[3]); err != nil {
-		return fmt.Errorf("invalid installed service owner")
+	return nil
+}
+
+// The caller owns the existing update mutex on its locked OS thread.
+func updateWindowsServiceLocked(ctx context.Context, s *mgr.Service, expect updateExpectation, forceActivate bool,
+	guard *restoreIntent, managedOwner string, seal func(rolledBack bool, verifyHeld func(context.Context, string) error) error) (err error) {
+	config, err := s.Config()
+	if err != nil {
+		return err
 	}
 	root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	if err != nil {
@@ -128,8 +151,21 @@ func updateWindowsServiceLocked(ctx context.Context, s *mgr.Service, expect upda
 	}
 	dir := filepath.Join(root, "Bimeron Core")
 	target := filepath.Join(dir, "bimeron.exe")
-	if !strings.EqualFold(filepath.Clean(argv[0]), target) {
-		return fmt.Errorf("unexpected installation path")
+	owner, err := updateServiceOwner(config, target)
+	if err != nil {
+		return err
+	}
+	if (seal != nil && owner != managedOwner) || (guard != nil && owner != guard.Owner) {
+		return errors.New("service owner changed")
+	}
+	// Repair grants access in Ready. Managed MSI must couple it to the receipt.
+	confirmed := guard != nil
+	if !forceActivate && guard == nil && seal == nil {
+		_, caller, tokenErr := currentServiceOwner()
+		confirmed = tokenErr == nil && updateOwnerConfirmed(owner, caller)
+		if !confirmed {
+			fmt.Fprintln(os.Stderr, "warning: service owner not confirmed by updater token; start permissions unchanged")
+		}
 	}
 	if err = protectServiceDir(dir); err != nil {
 		return err
@@ -266,7 +302,7 @@ func updateWindowsServiceLocked(ctx context.Context, s *mgr.Service, expect upda
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return activateServiceUpdate(ctx, wasRunning, forceActivate, func() error { return s.Start() }, func() error {
+			err := activateServiceUpdate(ctx, wasRunning, forceActivate, func() error { return s.Start() }, func() error {
 				if err := waitServiceStateContext(ctx, s, svc.Running); err != nil {
 					return err
 				}
@@ -287,6 +323,25 @@ func updateWindowsServiceLocked(ctx context.Context, s *mgr.Service, expect upda
 				}
 				return waitUpdatedServiceWithCall(ctx, expect.version, false, control.CallService)
 			})
+			if err != nil {
+				return err
+			}
+			if !wasRunning && !forceActivate {
+				state, err := s.Query()
+				if err != nil {
+					return err
+				}
+				if err := windowsUpdateCleanupProven(state); err != nil {
+					return err
+				}
+			}
+			if err := validateUpdateService(s, target, owner); err != nil {
+				return err
+			}
+			if confirmed {
+				return grantOwnerStart(s.Handle, owner)
+			}
+			return nil
 		}, func() error {
 			// A client may already have restarted the held profile on the
 			// new service; keep that protection across the rollback stop.
