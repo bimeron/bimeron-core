@@ -158,8 +158,10 @@ The updated helper verifies the LocalSystem service command and checks the
 configured owner against the elevated caller's token. After readiness checks
 (or confirmation that a stopped service stayed stopped), it restores a missing
 `SERVICE_START` grant for that owner in the same elevated operation. This
-includes a grant removed manually. An explicit start deny blocks the grant
-and triggers rollback. Other permissions and startup settings stay intact.
+includes a grant removed manually. An explicit start deny can prevent the
+updater from opening the service. If the helper encounters a start deny
+when granting access after replacement, it rolls back the replacement.
+Other permissions and startup settings stay intact.
 When another administrator or SYSTEM runs the command without proof of the
 owner, the update continues with a warning and leaves permissions unchanged.
 
